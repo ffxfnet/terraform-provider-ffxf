@@ -90,16 +90,22 @@ Use that exact subject to restrict a binding to `main`, or use `repo:ffxfnet@193
 
 The OIDC acceptance workflow (`.github/workflows/acceptance.yml`) runs one job per resource area, each with its own configuration in `tests/acceptance/<area>`, so a failure in one area does not hide the others and each can be bound to its own OIDC role. Choose an `area` when dispatching it, or leave it on `all`:
 
+The workflow treats failed OpenTofu `check` assertions as job failures, even though OpenTofu normally reports them as warnings. It still attempts cleanup after a failed apply or assertion.
+
 | Area | What it creates and destroys | What it reads |
 |---|---|---|
-| `vm` | SSH key, VPC, firewall, instance (with `ssh_keys`), firewall and VPC membership, power state, IPv6 address | VM inventory, metrics, backups, actions, network, plans, images, VPCs, SSH keys |
-| `account` | none (read-only: account, usage, catalog, and listings of every resource and access object) | account, usage, plan and image catalogs |
+| `vm` | SSH key, VPC, firewall with disabled rule and private-network setting, instance with creation-time VPC and fixed IP, firewall membership, power state, IPv6 address | VM inventory, metrics, backups, actions, network, plans, images, VPCs, firewalls, SSH keys |
+| `account` | none (read-only: account, usage, catalog, and listings of every resource and access object) | account, usage, plan and image catalogs; compare extra-disk options and prices between plan lookups |
 | `access` | policy, role, API key, OIDC binding (all new, so the workflow's own access is untouched) | policies, roles, API keys, OIDC providers |
-| `loadbalancer` | VPC, instance, VPC membership, load balancer, pool with the VM as target, listener | nothing |
-| `database` (beta) | VPC, managed database, fork, user, logical database | database options, credentials, inventory |
+| `loadbalancer` | VPC, instance, VPC membership, load balancer, HTTP pool and source-IP pool with HTTPS health-check configuration, listener | billing mode and pending invoice |
+| `database` (beta) | VPC, managed database, fork, user, logical database | database options, billing mode and pending invoice, credentials, inventory |
 | `runners` | nothing | runners, runner jobs |
 
 `all` runs `vm`, `account`, `access` and `loadbalancer`; set `enable_beta` to also run `database` and `runners`. Database access is in beta; runners are open to every account but still need a GitHub App installation linked in the console and support private repositories only. `ffxf_vm_reinstall`, `ffxf_vm_backup_restore` and `ffxf_account_budget` and `ffxf_database_restore` are not exercised there because they wipe a disk or change account-wide settings. Every resource and data source also has mock-based OpenTofu tests in `tests/terraform`, run with `sh tests/terraform/run.sh`.
+
+The acceptance workflow defaults to hourly billing. Select `monthly` or `yearly` with `billing_mode` to test prepaid database and load balancer creation; this can charge the full period, and `all` applies the setting to both enabled areas. The checks accept either the requested active period or its pending invoice. To exercise a coupon, set the repository secret `FFXF_ACCEPTANCE_COUPON` to a valid code and enable `use_coupon` with a prepaid mode; run an individual area if the code is only valid for one product. The code can be retained in OpenTofu state and the test checks order acceptance, not the discount amount. The HTTPS pool check verifies configuration, not backend TLS health.
+
+For VM disk growth, set `extra_disk_gb` to a supported `nano` plan option. The workflow applies the VM first, then plans and applies the increase only if it is in place and does not delete another resource. Extra disk is billed and cannot be shrunk. Enable `eject_iso` to exercise the action endpoint on the disposable Debian VM; because the VM normally has no netboot ISO, this verifies the no-op path, not physical ISO removal. Testing real ISO removal requires a netboot VM with its OS installation already complete.
 
 Grant only the permissions needed by the configuration. The OIDC binding acts through a role whose policies list `service:action` names; the access-management actions (`policy:*`, `role:*`, `api-key:*`, `oidc-*:*`) only control who can manage keys and bindings and do not authorize any of the calls below. A call outside the policies is refused with `403 insufficient_scope`. Catalog lookups for regions, plans, and images are public.
 

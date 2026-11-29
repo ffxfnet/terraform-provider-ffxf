@@ -12,6 +12,23 @@ on:
         description: With area "all", also run database (beta) and runners. Database use is billed and requires beta access.
         type: boolean
         default: false
+      billing_mode:
+        description: Database and load balancer billing. Monthly and yearly can charge a full period.
+        type: choice
+        options: [hourly, monthly, yearly]
+        default: hourly
+      use_coupon:
+        description: Use the FFXF_ACCEPTANCE_COUPON repository secret for prepaid database and load balancer orders.
+        type: boolean
+        default: false
+      extra_disk_gb:
+        description: Optional VM disk growth in GB; must be a supported nano plan option and incurs extra charges.
+        type: string
+        default: ""
+      eject_iso:
+        description: Test ISO ejection on the disposable Debian VM (normally an already-absent ISO).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,7 +97,26 @@ jobs:
           echo "TF_CLI_CONFIG_FILE=$RUNNER_TEMP/ffxf.tfrc" >> "$GITHUB_ENV"
 
       - name: Create ${{ matrix.area }} resources with GitHub OIDC
+        env:
+          ACCEPTANCE_AREA: ${{ matrix.area }}
+          BILLING_MODE: ${{ inputs.billing_mode }}
+          USE_COUPON: ${{ inputs.use_coupon }}
+          ACCEPTANCE_COUPON: ${{ secrets.FFXF_ACCEPTANCE_COUPON }}
+          EJECT_ISO: ${{ inputs.eject_iso }}
+          EXTRA_DISK_GB: ${{ inputs.extra_disk_gb }}
         run: |
+          set -o pipefail
+          if [ "$ACCEPTANCE_AREA" = "vm" ]; then export TF_VAR_acceptance_eject_iso="$EJECT_ISO"; fi
+          if [ "$ACCEPTANCE_AREA" = "database" ] || [ "$ACCEPTANCE_AREA" = "loadbalancer" ]; then
+            export TF_VAR_billing_mode="$BILLING_MODE"
+            if [ "$USE_COUPON" = "true" ]; then
+              if [ -z "$ACCEPTANCE_COUPON" ] || [ "$BILLING_MODE" = "hourly" ]; then
+                echo "::error::Coupon testing requires FFXF_ACCEPTANCE_COUPON and monthly or yearly billing."
+                exit 1
+              fi
+              export TF_VAR_coupon="$ACCEPTANCE_COUPON"
+            fi
+          fi
           fetch_token() {
             curl --fail --silent --show-error \
               -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
@@ -94,11 +130,52 @@ jobs:
           (while sleep 120; do fetch_token > "$FFXF_TOKEN_FILE.new" && mv "$FFXF_TOKEN_FILE.new" "$FFXF_TOKEN_FILE"; done) &
           refresher=$!
           trap 'kill $refresher' EXIT
-          FFXF_TOKEN="$oidc_token" tofu apply -input=false -auto-approve
+          # Check blocks normally emit warnings, which must fail an acceptance run.
+          FFXF_TOKEN="$oidc_token" tofu apply -json -input=false -auto-approve | tee "$RUNNER_TEMP/ffxf-apply.jsonl"
+          if ! jq -e -s 'length > 0 and all(.[]; (.type == "diagnostic" and .diagnostic.severity == "warning" and .diagnostic.summary == "Check block assertion failed") | not)' "$RUNNER_TEMP/ffxf-apply.jsonl" > /dev/null; then
+            echo "::error::An acceptance check failed or the apply output could not be parsed."
+            exit 1
+          fi
+          if [ "$ACCEPTANCE_AREA" = "vm" ] && [ -n "$EXTRA_DISK_GB" ]; then
+            vm_id="$(tofu output -raw acceptance_vm_id)"
+            export TF_VAR_acceptance_extra_disk_gb="$EXTRA_DISK_GB"
+            FFXF_TOKEN="$oidc_token" tofu plan -input=false -out="$RUNNER_TEMP/ffxf-growth.tfplan"
+            if ! tofu show -json "$RUNNER_TEMP/ffxf-growth.tfplan" | jq -e --arg id "$vm_id" --arg size "$EXTRA_DISK_GB" '
+              ([.resource_changes[] | select(.address == "ffxf_instance.acceptance" and .change.actions == ["update"] and (.change.before.id | tostring) == $id and (.change.after.extra_disk_gb | tostring) == $size)] | length == 1) and
+              all(.resource_changes[]; (.change.actions | index("delete")) == null)
+            ' > /dev/null; then
+              echo "::error::Disk growth must update the instance without replacing or deleting resources."
+              exit 1
+            fi
+            FFXF_TOKEN="$oidc_token" tofu apply -json -input=false "$RUNNER_TEMP/ffxf-growth.tfplan" | tee "$RUNNER_TEMP/ffxf-growth.jsonl"
+            if ! jq -e -s 'length > 0 and all(.[]; (.type == "diagnostic" and .diagnostic.severity == "warning" and .diagnostic.summary == "Check block assertion failed") | not)' "$RUNNER_TEMP/ffxf-growth.jsonl" > /dev/null; then
+              echo "::error::A disk growth check failed or the apply output could not be parsed."
+              exit 1
+            fi
+            if [ "$(tofu output -raw acceptance_vm_id)" != "$vm_id" ]; then
+              echo "::error::The VM ID changed during disk growth."
+              exit 1
+            fi
+          fi
 
       - name: Destroy ${{ matrix.area }} resources with GitHub OIDC
         if: ${{ always() && steps.provider.outcome == 'success' }}
+        env:
+          ACCEPTANCE_AREA: ${{ matrix.area }}
+          BILLING_MODE: ${{ inputs.billing_mode }}
+          USE_COUPON: ${{ inputs.use_coupon }}
+          ACCEPTANCE_COUPON: ${{ secrets.FFXF_ACCEPTANCE_COUPON }}
+          EJECT_ISO: ${{ inputs.eject_iso }}
+          EXTRA_DISK_GB: ${{ inputs.extra_disk_gb }}
         run: |
+          if [ "$ACCEPTANCE_AREA" = "vm" ]; then
+            export TF_VAR_acceptance_eject_iso="$EJECT_ISO"
+            if [ -n "$EXTRA_DISK_GB" ]; then export TF_VAR_acceptance_extra_disk_gb="$EXTRA_DISK_GB"; fi
+          fi
+          if [ "$ACCEPTANCE_AREA" = "database" ] || [ "$ACCEPTANCE_AREA" = "loadbalancer" ]; then
+            export TF_VAR_billing_mode="$BILLING_MODE"
+            if [ "$USE_COUPON" = "true" ]; then export TF_VAR_coupon="$ACCEPTANCE_COUPON"; fi
+          fi
           fetch_token() {
             curl --fail --silent --show-error \
               -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
