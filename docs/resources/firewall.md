@@ -10,13 +10,24 @@ description: |-
 
 Creates and manages reusable inbound and outbound firewall rules. If rules are omitted, FFXF opens SSH and ping by default; set rules = [] for no rules. Attach the firewall to machines with ffxf_firewall_member.
 
+When changing or adding a rule to an existing firewall, set `direction`, `action`, and `enabled` explicitly if the rule cannot be uniquely matched to its previous value. This prevents a different rule's settings from being applied inadvertently.
+
 ## Example Usage
 
 ```terraform
 resource "ffxf_firewall" "web" {
-  name = "web"
+  name            = "web"
+  private_network = true
 
+  # Rules are evaluated in order; the first matching enabled rule wins.
   rules = [
+    {
+      protocol = "tcp"
+      ports    = "22"
+      sources  = ["203.0.113.99/32"]
+      action   = "deny"
+      enabled  = true
+    },
     {
       protocol = "tcp"
       ports    = "22"
@@ -47,7 +58,8 @@ resource "ffxf_firewall_member" "web" {
 
 ### Optional
 
-- `rules` (Attributes List) Complete ordered set of rules. Omitting sources or destinations allows any address. A rule with direction out restricts outbound traffic on attached machines. (see [below for nested schema](#nestedatt--rules))
+- `private_network` (Boolean) Also filter inbound traffic on private network cards (default false).
+- `rules` (Attributes List) Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic. (see [below for nested schema](#nestedatt--rules))
 
 ### Read-Only
 
@@ -64,9 +76,11 @@ Required:
 
 Optional:
 
+- `action` (String) allow (default) or deny.
 - `description` (String) Optional rule label, up to 64 characters.
 - `destinations` (List of String) Outbound destination addresses or CIDRs.
 - `direction` (String) in (default) or out.
+- `enabled` (Boolean) Whether the rule is applied (default true).
 - `ports` (String) TCP/UDP ports, comma-separated list, or range.
 - `sources` (List of String) Inbound source addresses or CIDRs.
 

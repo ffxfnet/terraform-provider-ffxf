@@ -196,7 +196,7 @@ func TestLoadBalancerResourceLifecycle(t *testing.T) {
 		Certificates: types.ListUnknown(types.ObjectType{AttrTypes: map[string]attr.Type{
 			"hostname": types.StringType, "status": types.StringType, "expires_at": types.StringType, "error": types.StringType,
 		}}),
-		Billing: types.ObjectUnknown(map[string]attr.Type{"mode": types.StringType, "rate": types.StringType, "currency": types.StringType}),
+		Billing: types.ObjectUnknown(loadBalancerBillingTypes()),
 	}
 	if diags := plan.Set(ctx, &planned); diags.HasError() {
 		t.Fatalf("set create plan: %v", diags)
@@ -245,7 +245,7 @@ func firewallTestRules(t *testing.T) types.List {
 		t.Fatal(diags)
 	}
 	attrTypes := map[string]attr.Type{
-		"direction": types.StringType, "protocol": types.StringType, "ports": types.StringType,
+		"direction": types.StringType, "action": types.StringType, "enabled": types.BoolType, "protocol": types.StringType, "ports": types.StringType,
 		"sources": types.ListType{ElemType: types.StringType}, "destinations": types.ListType{ElemType: types.StringType}, "description": types.StringType,
 	}
 	list, listDiags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: attrTypes}, []FirewallRuleModel{{

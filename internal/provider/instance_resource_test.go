@@ -215,6 +215,189 @@ func TestInstanceCreateReportsAPIError(t *testing.T) {
 	}
 }
 
+func TestInstanceCreateSendsPrivateNetworkAndDisk(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input client.CreateVmRequest
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Errorf("decode VM request: %v", err)
+			return
+		}
+		if input.VPC == nil || *input.VPC != 12 || input.VPCIP == nil || *input.VPCIP != "10.0.0.15" || input.ExtraDiskGB == nil || *input.ExtraDiskGB != 20 {
+			t.Errorf("unexpected VM request: %+v", input)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"data":{"vm":{"id":42,"ipv4":null,"specs":{"disk_gb":40,"extra_disk_gb":20,"disk_resize":null}},"action":null}}`))
+	}))
+	defer server.Close()
+	instance := &InstanceResource{client: testAPIClient(server)}
+	plan := newInstancePlan(t, InstanceResourceModel{
+		Hostname: types.StringValue("web"), Plan: types.StringValue("nano"), Region: types.StringValue("montreal"),
+		Image: types.StringValue("debian"), VPC: types.Int64Value(12), VPCIP: types.StringValue("10.0.0.15"),
+		ExtraDiskGB: types.Int64Value(20), IPv4: types.StringUnknown(),
+	})
+	response := resource.CreateResponse{State: newInstanceState(t, InstanceResourceModel{})}
+	instance.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
+	if response.Diagnostics.HasError() {
+		t.Fatal(response.Diagnostics)
+	}
+	var result InstanceResourceModel
+	if diags := response.State.Get(context.Background(), &result); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if !result.IPv4.IsNull() || result.DiskGB.ValueInt64() != 40 || !result.DiskResize.IsNull() {
+		t.Fatalf("unexpected state: %+v", result)
+	}
+}
+
+func TestInstanceCreateReportsPendingPayment(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"data":{"vm":{"id":42,"ipv4":null},"action":null,"invoice":{"id":91,"url":"https://example.test/invoice"}}}`))
+	}))
+	defer server.Close()
+	instance := &InstanceResource{client: testAPIClient(server)}
+	plan := newInstancePlan(t, InstanceResourceModel{
+		Hostname: types.StringValue("web"), Plan: types.StringValue("nano"), Region: types.StringValue("montreal"),
+		Image: types.StringValue("debian"), Billing: types.StringValue("monthly"),
+	})
+	response := resource.CreateResponse{State: newInstanceState(t, InstanceResourceModel{})}
+	instance.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
+	if response.Diagnostics.HasError() || len(response.Diagnostics.Warnings()) != 1 {
+		t.Fatalf("expected a pending payment warning: %v", response.Diagnostics)
+	}
+	var result InstanceResourceModel
+	if diags := response.State.Get(context.Background(), &result); diags.HasError() || result.ID.ValueInt64() != 42 {
+		t.Fatalf("pending VM must remain in state: %+v, %v", result, diags)
+	}
+}
+
+func TestInstanceCreateRejectsPrivateIPWithoutVPC(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+	instance := &InstanceResource{client: testAPIClient(server)}
+	plan := newInstancePlan(t, InstanceResourceModel{
+		Hostname: types.StringValue("web"), Plan: types.StringValue("nano"), Region: types.StringValue("montreal"),
+		Image: types.StringValue("debian"), VPCIP: types.StringValue("10.0.0.15"),
+	})
+	response := resource.CreateResponse{State: newInstanceState(t, InstanceResourceModel{})}
+	instance.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
+	if !response.Diagnostics.HasError() || called {
+		t.Fatalf("expected validation error before API call, got %v; called = %t", response.Diagnostics, called)
+	}
+}
+
+func TestInstanceReadRefreshesDiskDrift(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"id":42,"hostname":"web","plan":"nano","region":"montreal","image":"debian","specs":{"disk_gb":50,"extra_disk_gb":30,"disk_resize":"restart_to_use"}}}`))
+	}))
+	defer server.Close()
+	instance := &InstanceResource{client: testAPIClient(server)}
+	state := newInstanceState(t, InstanceResourceModel{
+		ID: types.Int64Value(42), Hostname: types.StringValue("web"), Plan: types.StringValue("nano"),
+		Region: types.StringValue("montreal"), Image: types.StringValue("debian"),
+		ExtraDiskGB: types.Int64Value(20), DiskGB: types.Int64Value(40), DiskResize: types.StringNull(),
+	})
+	response := resource.ReadResponse{State: state}
+	instance.Read(context.Background(), resource.ReadRequest{State: state}, &response)
+	if response.Diagnostics.HasError() {
+		t.Fatal(response.Diagnostics)
+	}
+	var result InstanceResourceModel
+	if diags := response.State.Get(context.Background(), &result); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if result.ExtraDiskGB.ValueInt64() != 30 || result.DiskGB.ValueInt64() != 50 || result.DiskResize.ValueString() != "restart_to_use" {
+		t.Fatalf("unexpected refreshed disk state: %+v", result)
+	}
+}
+
+func TestInstanceAddingExistingDiskOptionDoesNotOrderAgain(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.Path != "/vms/42" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":42,"specs":{"disk_gb":50,"extra_disk_gb":30}}}`))
+	}))
+	defer server.Close()
+	instance := &InstanceResource{client: testAPIClient(server)}
+	model := InstanceResourceModel{
+		ID: types.Int64Value(42), Hostname: types.StringValue("web"), Plan: types.StringValue("nano"),
+		Region: types.StringValue("montreal"), Image: types.StringValue("debian"),
+	}
+	state := newInstanceState(t, model)
+	model.ExtraDiskGB = types.Int64Value(30)
+	plan := newInstancePlan(t, model)
+	response := resource.UpdateResponse{State: state}
+	instance.Update(context.Background(), resource.UpdateRequest{State: state, Plan: plan}, &response)
+	if response.Diagnostics.HasError() || calls != 1 {
+		t.Fatalf("diagnostics = %v; calls = %d", response.Diagnostics, calls)
+	}
+}
+
+func TestInstanceDiskGrowth(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		target      int64
+		invoice     string
+		wantRequest bool
+		wantError   bool
+	}{
+		{name: "grow", target: 30, invoice: "null", wantRequest: true},
+		{name: "pending invoice", target: 30, invoice: `{"id":91,"url":"https://example.test/invoice"}`, wantRequest: true, wantError: true},
+		{name: "shrink", target: 10, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				if r.Method != http.MethodPost || r.URL.Path != "/vms/42/disk" || r.Header.Get("Idempotency-Key") == "" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				var body map[string]int64
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["extra_disk_gb"] != tc.target {
+					t.Errorf("disk request = %v, error %v", body, err)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"data":{"vm":{"specs":{"disk_gb":50,"extra_disk_gb":30,"disk_resize":"resizing"}},"invoice":` + tc.invoice + `}}`))
+			}))
+			defer server.Close()
+			instance := &InstanceResource{client: testAPIClient(server)}
+			model := InstanceResourceModel{
+				ID: types.Int64Value(42), Hostname: types.StringValue("web"), Plan: types.StringValue("nano"),
+				Region: types.StringValue("montreal"), Image: types.StringValue("debian"),
+				ExtraDiskGB: types.Int64Value(20), DiskGB: types.Int64Value(40), DiskResize: types.StringNull(),
+			}
+			state := newInstanceState(t, model)
+			model.ExtraDiskGB = types.Int64Value(tc.target)
+			plan := newInstancePlan(t, model)
+			response := resource.UpdateResponse{State: state}
+			instance.Update(context.Background(), resource.UpdateRequest{State: state, Plan: plan}, &response)
+			if response.Diagnostics.HasError() != tc.wantError || called != tc.wantRequest {
+				t.Fatalf("diagnostics = %v, called = %t", response.Diagnostics, called)
+			}
+			var result InstanceResourceModel
+			if diags := response.State.Get(context.Background(), &result); diags.HasError() {
+				t.Fatal(diags)
+			}
+			want := int64(20)
+			if !tc.wantError {
+				want = tc.target
+				if result.DiskResize.ValueString() != "resizing" {
+					t.Errorf("disk_resize = %v", result.DiskResize)
+				}
+			}
+			if result.ExtraDiskGB.ValueInt64() != want {
+				t.Errorf("extra_disk_gb = %v, want %d", result.ExtraDiskGB, want)
+			}
+		})
+	}
+}
+
 func TestInstanceDeleteHandlesAPIResponses(t *testing.T) {
 	for _, statusCode := range []int{http.StatusAccepted, http.StatusNotFound} {
 		t.Run(http.StatusText(statusCode), func(t *testing.T) {

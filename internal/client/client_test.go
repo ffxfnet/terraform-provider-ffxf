@@ -62,7 +62,7 @@ func TestCreateVMSendsRequestAndDecodesResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateVM() error = %v", err)
 	}
-	if response.Data.VM.ID != 42 || response.Data.VM.IPv4 != "192.0.2.4" {
+	if response.Data.VM.ID != 42 || response.Data.VM.IPv4 == nil || *response.Data.VM.IPv4 != "192.0.2.4" {
 		t.Errorf("CreateVM() VM = %#v, want ID 42 and IPv4 192.0.2.4", response.Data.VM)
 	}
 	if response.Data.Action.ID != 7 {

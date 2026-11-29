@@ -22,10 +22,10 @@ Creates a load-balancer backend pool and manages its complete set of VM targets.
 
 ### Optional
 
-- `algorithm` (String) roundrobin or leastconn.
+- `algorithm` (String) roundrobin, leastconn, or source (client IP persistence).
 - `health_interval` (Number) Health-check interval, 2 to 60 seconds.
-- `health_path` (String)
-- `health_type` (String) tcp or http health checks.
+- `health_path` (String) Path for HTTP or HTTPS health checks.
+- `health_type` (String) tcp, http, or https health checks. HTTPS requires a TCP pool and does not verify the target certificate.
 - `protocol` (String) http or tcp.
 - `send_proxy` (Boolean) Send PROXY protocol v2 to targets (TCP pools only).
 - `targets` (Attributes List) Complete target set. Updating this list replaces all targets in the pool; each VM must belong to the load balancer's VPC. (see [below for nested schema](#nestedatt--targets))

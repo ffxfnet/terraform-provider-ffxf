@@ -44,6 +44,7 @@ type AccountAreaPlanModel struct {
 	Regions     types.List    `tfsdk:"regions"`
 	Status      types.String  `tfsdk:"status"`
 	Prices      types.List    `tfsdk:"prices"`
+	ExtraDisk   types.List    `tfsdk:"extra_disk"`
 }
 type AccountAreaImagesModel struct {
 	Region   types.String `tfsdk:"region"`
@@ -228,17 +229,76 @@ func (d *AccountAreaSSHKeysDataSource) Read(ctx context.Context, _ datasource.Re
 func accountAreaPlanAttributes() map[string]schema.Attribute {
 	return map[string]schema.Attribute{
 		"slug": schema.StringAttribute{Computed: true, Description: "Stable plan slug."}, "name": schema.StringAttribute{Computed: true, Description: "Display name."}, "description": schema.StringAttribute{Computed: true, Description: "Intended workload."}, "vcpu": schema.Int64Attribute{Computed: true, Description: "Virtual CPU count."}, "memory_mb": schema.Int64Attribute{Computed: true, Description: "Memory in MiB."}, "disk_gb": schema.Int64Attribute{Computed: true, Description: "Disk size in GiB."}, "traffic_tb": schema.Float64Attribute{Computed: true, Description: "Included traffic in TiB, when metered."}, "port_mbps": schema.Int64Attribute{Computed: true, Description: "Network port speed in Mbps."}, "regions": schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Available region slugs."}, "status": schema.StringAttribute{Computed: true, Description: "Plan availability status."}, "prices": schema.ListNestedAttribute{Computed: true, Description: "Prices by currency.", NestedObject: schema.NestedAttributeObject{Attributes: accountAreaPriceAttributes()}},
+		"extra_disk": extraDiskAttribute(),
 	}
 }
 func accountAreaPriceAttributes() map[string]schema.Attribute {
 	return map[string]schema.Attribute{"currency": schema.StringAttribute{Computed: true, Description: "Currency code."}, "hourly": schema.StringAttribute{Computed: true, Description: "Hourly price as a decimal string."}, "hourly_month_equivalent": schema.StringAttribute{Computed: true, Description: "Monthly equivalent of hourly billing."}, "hourly_stopped": schema.StringAttribute{Computed: true, Description: "Hourly stopped-machine price, when offered."}, "monthly": schema.StringAttribute{Computed: true, Description: "Monthly price."}, "annual": schema.StringAttribute{Computed: true, Description: "Annual price."}, "setup_fee": schema.StringAttribute{Computed: true, Description: "One-time setup fee."}}
 }
 func accountAreaPlanAttrTypes() map[string]attr.Type {
-	return map[string]attr.Type{"slug": types.StringType, "name": types.StringType, "description": types.StringType, "vcpu": types.Int64Type, "memory_mb": types.Int64Type, "disk_gb": types.Int64Type, "traffic_tb": types.Float64Type, "port_mbps": types.Int64Type, "regions": types.ListType{ElemType: types.StringType}, "status": types.StringType, "prices": types.ListType{ElemType: types.ObjectType{AttrTypes: accountAreaPriceAttrTypes()}}}
+	return map[string]attr.Type{"slug": types.StringType, "name": types.StringType, "description": types.StringType, "vcpu": types.Int64Type, "memory_mb": types.Int64Type, "disk_gb": types.Int64Type, "traffic_tb": types.Float64Type, "port_mbps": types.Int64Type, "regions": types.ListType{ElemType: types.StringType}, "status": types.StringType, "prices": types.ListType{ElemType: types.ObjectType{AttrTypes: accountAreaPriceAttrTypes()}}, "extra_disk": types.ListType{ElemType: types.ObjectType{AttrTypes: extraDiskAttrTypes()}}}
 }
 func accountAreaPriceAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{"currency": types.StringType, "hourly": types.StringType, "hourly_month_equivalent": types.StringType, "hourly_stopped": types.StringType, "monthly": types.StringType, "annual": types.StringType, "setup_fee": types.StringType}
 }
+
+func extraDiskAttribute() schema.ListNestedAttribute {
+	return schema.ListNestedAttribute{
+		Computed:    true,
+		Description: "Available extra system disk sizes and their prices on top of the plan. Hourly prices are available through a dry run.",
+		NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+			"gb": schema.Int64Attribute{Computed: true, Description: "Extra system disk size in GB."},
+			"prices": schema.ListNestedAttribute{
+				Computed:    true,
+				Description: "Prices by currency as decimal strings.",
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"currency": schema.StringAttribute{Computed: true, Description: "Currency code."},
+					"monthly":  schema.StringAttribute{Computed: true, Description: "Monthly price."},
+					"annual":   schema.StringAttribute{Computed: true, Description: "Annual price, or null when unavailable."},
+				}},
+			},
+		}},
+	}
+}
+
+func extraDiskPriceAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"currency": types.StringType, "monthly": types.StringType, "annual": types.StringType}
+}
+
+func extraDiskAttrTypes() map[string]attr.Type {
+	return map[string]attr.Type{"gb": types.Int64Type, "prices": types.ListType{ElemType: types.ObjectType{AttrTypes: extraDiskPriceAttrTypes()}}}
+}
+
+func extraDiskValue(options []client.ExtraDiskOption, diags *diag.Diagnostics) types.List {
+	values := make([]attr.Value, 0, len(options))
+	for _, option := range options {
+		prices := make([]attr.Value, 0, len(option.Prices))
+		for _, price := range option.Prices {
+			annual := types.StringNull()
+			if price.Annual != nil {
+				annual = types.StringValue(*price.Annual)
+			}
+			value, d := types.ObjectValue(extraDiskPriceAttrTypes(), map[string]attr.Value{
+				"currency": types.StringValue(price.Currency),
+				"monthly":  types.StringValue(price.Monthly),
+				"annual":   annual,
+			})
+			diags.Append(d...)
+			prices = append(prices, value)
+		}
+		priceList, d := types.ListValue(types.ObjectType{AttrTypes: extraDiskPriceAttrTypes()}, prices)
+		diags.Append(d...)
+		value, d := types.ObjectValue(extraDiskAttrTypes(), map[string]attr.Value{
+			"gb": types.Int64Value(int64(option.GB)), "prices": priceList,
+		})
+		diags.Append(d...)
+		values = append(values, value)
+	}
+	result, d := types.ListValue(types.ObjectType{AttrTypes: extraDiskAttrTypes()}, values)
+	diags.Append(d...)
+	return result
+}
+
 func accountAreaPlanModel(ctx context.Context, p client.Plan, diags *diag.Diagnostics) AccountAreaPlanModel {
 	regions, d := types.ListValueFrom(ctx, types.StringType, p.Regions)
 	diags.Append(d...)
@@ -258,7 +318,7 @@ func accountAreaPlanModel(ctx context.Context, p client.Plan, diags *diag.Diagno
 	if p.TrafficTB != nil {
 		traffic = types.Float64Value(*p.TrafficTB)
 	}
-	return AccountAreaPlanModel{Slug: types.StringValue(p.Slug), Name: types.StringValue(p.Name), Description: types.StringValue(p.Description), VCPU: types.Int64Value(int64(p.VCPU)), MemoryMB: types.Int64Value(int64(p.MemoryMB)), DiskGB: types.Int64Value(int64(p.DiskGB)), TrafficTB: traffic, PortMbps: types.Int64Value(int64(p.PortMbps)), Regions: regions, Status: types.StringValue(p.Status), Prices: priceList}
+	return AccountAreaPlanModel{Slug: types.StringValue(p.Slug), Name: types.StringValue(p.Name), Description: types.StringValue(p.Description), VCPU: types.Int64Value(int64(p.VCPU)), MemoryMB: types.Int64Value(int64(p.MemoryMB)), DiskGB: types.Int64Value(int64(p.DiskGB)), TrafficTB: traffic, PortMbps: types.Int64Value(int64(p.PortMbps)), Regions: regions, Status: types.StringValue(p.Status), Prices: priceList, ExtraDisk: extraDiskValue(p.ExtraDisk, diags)}
 }
 func accountAreaImageAttributes() map[string]schema.Attribute {
 	return map[string]schema.Attribute{"slug": schema.StringAttribute{Computed: true, Description: "Stable image slug."}, "name": schema.StringAttribute{Computed: true, Description: "Display name."}, "family": schema.StringAttribute{Computed: true, Description: "Operating system or application family."}, "category": schema.StringAttribute{Computed: true, Description: "Image category."}, "version": schema.StringAttribute{Computed: true, Description: "Image version, when applicable."}, "status": schema.StringAttribute{Computed: true, Description: "Availability status."}, "regions": schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Available region slugs."}, "min_disk_gb": schema.Int64Attribute{Computed: true, Description: "Minimum disk size in GiB, when specified."}, "min_memory_mb": schema.Int64Attribute{Computed: true, Description: "Minimum memory in MiB, when specified."}, "default_user": schema.StringAttribute{Computed: true, Description: "Default operating-system user."}, "supports_ssh_keys": schema.BoolAttribute{Computed: true, Description: "Whether SSH key provisioning is supported."}}

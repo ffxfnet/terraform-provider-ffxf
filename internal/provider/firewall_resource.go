@@ -3,6 +3,8 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/ffxfnet/terraform-provider-ffxf/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -17,15 +19,18 @@ var _ resource.Resource = &FirewallResource{}
 type FirewallResource struct{ client *client.Client }
 
 type FirewallResourceModel struct {
-	ID        types.Int64  `tfsdk:"id"`
-	Name      types.String `tfsdk:"name"`
-	Rules     types.List   `tfsdk:"rules"`
-	Members   types.List   `tfsdk:"members"`
-	CreatedAt types.String `tfsdk:"created_at"`
+	ID             types.Int64  `tfsdk:"id"`
+	Name           types.String `tfsdk:"name"`
+	PrivateNetwork types.Bool   `tfsdk:"private_network"`
+	Rules          types.List   `tfsdk:"rules"`
+	Members        types.List   `tfsdk:"members"`
+	CreatedAt      types.String `tfsdk:"created_at"`
 }
 
 type FirewallRuleModel struct {
 	Direction    types.String `tfsdk:"direction"`
+	Action       types.String `tfsdk:"action"`
+	Enabled      types.Bool   `tfsdk:"enabled"`
 	Protocol     types.String `tfsdk:"protocol"`
 	Ports        types.String `tfsdk:"ports"`
 	Sources      types.List   `tfsdk:"sources"`
@@ -49,15 +54,18 @@ func (r *FirewallResource) Schema(ctx context.Context, req resource.SchemaReques
 	resp.Schema = schema.Schema{
 		Description: "Creates and manages reusable inbound and outbound firewall rules. If rules are omitted, FFXF opens SSH and ping by default; set rules = [] for no rules. Attach the firewall to machines with ffxf_firewall_member.",
 		Attributes: map[string]schema.Attribute{
-			"id":         schema.Int64Attribute{Computed: true, Description: "Firewall ID assigned by FFXF Cloud."},
-			"name":       schema.StringAttribute{Required: true, Description: "Firewall name, up to 64 characters."},
-			"created_at": schema.StringAttribute{Computed: true},
+			"id":              schema.Int64Attribute{Computed: true, Description: "Firewall ID assigned by FFXF Cloud."},
+			"name":            schema.StringAttribute{Required: true, Description: "Firewall name, up to 64 characters."},
+			"private_network": schema.BoolAttribute{Optional: true, Computed: true, Description: "Also filter inbound traffic on private network cards (default false)."},
+			"created_at":      schema.StringAttribute{Computed: true},
 			"rules": schema.ListNestedAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "Complete ordered set of rules. Omitting sources or destinations allows any address. A rule with direction out restricts outbound traffic on attached machines.",
+				Description: "Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic.",
 				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 					"direction":    schema.StringAttribute{Optional: true, Computed: true, Description: "in (default) or out."},
+					"action":       schema.StringAttribute{Optional: true, Computed: true, Description: "allow (default) or deny."},
+					"enabled":      schema.BoolAttribute{Optional: true, Computed: true, Description: "Whether the rule is applied (default true)."},
 					"protocol":     schema.StringAttribute{Required: true, Description: "tcp, udp, icmp, or any."},
 					"ports":        schema.StringAttribute{Optional: true, Description: "TCP/UDP ports, comma-separated list, or range."},
 					"sources":      schema.ListAttribute{Optional: true, ElementType: types.StringType, Description: "Inbound source addresses or CIDRs."},
@@ -94,7 +102,7 @@ func (r *FirewallResource) Create(ctx context.Context, req resource.CreateReques
 	if !ok {
 		return
 	}
-	created, err := r.client.CreateFirewall(ctx, plan.Name.ValueString(), rules)
+	created, err := r.client.CreateFirewall(ctx, plan.Name.ValueString(), rules, firewallOptionalBool(plan.PrivateNetwork))
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating FFXF firewall", err.Error())
 		return
@@ -130,11 +138,11 @@ func (r *FirewallResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rules, ok := firewallRulesFromModel(ctx, plan.Rules, &resp.Diagnostics)
+	rules, ok := firewallRulesForUpdate(ctx, plan.Rules, state.Rules, &resp.Diagnostics)
 	if !ok {
 		return
 	}
-	updated, err := r.client.UpdateFirewall(ctx, state.ID.ValueInt64(), plan.Name.ValueString(), rules)
+	updated, err := r.client.UpdateFirewall(ctx, state.ID.ValueInt64(), plan.Name.ValueString(), rules, firewallOptionalBool(plan.PrivateNetwork))
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating FFXF firewall", err.Error())
 		return
@@ -170,6 +178,10 @@ func firewallRulesFromModel(ctx context.Context, values types.List, diagnostics 
 			direction = "in"
 		}
 		rule := client.FirewallRule{Direction: direction, Protocol: model.Protocol.ValueString()}
+		if !model.Action.IsNull() && !model.Action.IsUnknown() {
+			rule.Action = model.Action.ValueString()
+		}
+		rule.Enabled = firewallOptionalBool(model.Enabled)
 		if !model.Ports.IsNull() && !model.Ports.IsUnknown() {
 			value := model.Ports.ValueString()
 			rule.Ports = &value
@@ -189,9 +201,81 @@ func firewallRulesFromModel(ctx context.Context, values types.List, diagnostics 
 	return rules, !diagnostics.HasError()
 }
 
+func firewallRulesForUpdate(ctx context.Context, planned, previous types.List, diagnostics *diag.Diagnostics) ([]client.FirewallRule, bool) {
+	rules, ok := firewallRulesFromModel(ctx, planned, diagnostics)
+	if !ok || rules == nil || previous.IsNull() || previous.IsUnknown() {
+		return rules, ok
+	}
+	var planModels, priorModels []FirewallRuleModel
+	diagnostics.Append(planned.ElementsAs(ctx, &planModels, false)...)
+	diagnostics.Append(previous.ElementsAs(ctx, &priorModels, false)...)
+	if diagnostics.HasError() {
+		return nil, false
+	}
+	for i, model := range planModels {
+		var unspecified []string
+		if model.Direction.IsUnknown() || model.Direction.IsNull() {
+			unspecified = append(unspecified, "direction")
+		}
+		if model.Action.IsUnknown() || model.Action.IsNull() {
+			unspecified = append(unspecified, "action")
+		}
+		if model.Enabled.IsUnknown() || model.Enabled.IsNull() {
+			unspecified = append(unspecified, "enabled")
+		}
+		if len(unspecified) == 0 || len(priorModels) == 0 {
+			continue
+		}
+		match := -1
+		for j, prior := range priorModels {
+			if sameFirewallRule(model, prior) {
+				if match != -1 {
+					match = -1
+					break
+				}
+				match = j
+			}
+		}
+		if match >= 0 {
+			for j, other := range planModels {
+				if j != i && sameFirewallRule(other, priorModels[match]) {
+					match = -1
+					break
+				}
+			}
+		}
+		if match < 0 {
+			diagnostics.AddError("Ambiguous firewall rule update", fmt.Sprintf(
+				"Rule %d cannot be uniquely matched to an existing rule. Set %s explicitly for this rule to avoid changing its behavior inadvertently.",
+				i+1, strings.Join(unspecified, ", ")))
+			return nil, false
+		}
+		if model.Direction.IsUnknown() || model.Direction.IsNull() {
+			rules[i].Direction = priorModels[match].Direction.ValueString()
+		}
+		if model.Action.IsUnknown() || model.Action.IsNull() {
+			rules[i].Action = priorModels[match].Action.ValueString()
+		}
+		if model.Enabled.IsUnknown() || model.Enabled.IsNull() {
+			rules[i].Enabled = firewallOptionalBool(priorModels[match].Enabled)
+		}
+	}
+	return rules, true
+}
+
+func sameFirewallRule(a, b FirewallRuleModel) bool {
+	return (a.Direction.IsUnknown() || a.Direction.IsNull() || a.Direction.Equal(b.Direction)) && a.Protocol.Equal(b.Protocol) && a.Ports.Equal(b.Ports) &&
+		a.Sources.Equal(b.Sources) && a.Destinations.Equal(b.Destinations) && a.Description.Equal(b.Description)
+}
+
 func setFirewallModel(ctx context.Context, state *FirewallResourceModel, firewall client.Firewall, diagnostics *diag.Diagnostics) {
 	state.ID = types.Int64Value(firewall.ID)
 	state.Name = types.StringValue(firewall.Name)
+	if firewall.PrivateNetwork != nil {
+		state.PrivateNetwork = types.BoolValue(*firewall.PrivateNetwork)
+	} else if state.PrivateNetwork.IsNull() || state.PrivateNetwork.IsUnknown() {
+		state.PrivateNetwork = types.BoolValue(false)
+	}
 	state.CreatedAt = types.StringValue(firewall.CreatedAt)
 	var prior []FirewallRuleModel
 	if !state.Rules.IsNull() && !state.Rules.IsUnknown() {
@@ -199,7 +283,19 @@ func setFirewallModel(ctx context.Context, state *FirewallResourceModel, firewal
 	}
 	models := make([]FirewallRuleModel, 0, len(firewall.Rules))
 	for i, rule := range firewall.Rules {
-		model := FirewallRuleModel{Direction: types.StringValue(rule.Direction), Protocol: types.StringValue(rule.Protocol), Ports: types.StringNull(), Description: types.StringNull()}
+		direction := rule.Direction
+		if direction == "" {
+			direction = "in"
+		}
+		action := rule.Action
+		if action == "" {
+			action = "allow"
+		}
+		enabled := true
+		if rule.Enabled != nil {
+			enabled = *rule.Enabled
+		}
+		model := FirewallRuleModel{Direction: types.StringValue(direction), Action: types.StringValue(action), Enabled: types.BoolValue(enabled), Protocol: types.StringValue(rule.Protocol), Ports: types.StringNull(), Description: types.StringNull()}
 		if rule.Ports != nil {
 			model.Ports = types.StringValue(*rule.Ports)
 		}
@@ -215,11 +311,7 @@ func setFirewallModel(ctx context.Context, state *FirewallResourceModel, firewal
 		}
 		models = append(models, model)
 	}
-	attrTypes := map[string]attr.Type{
-		"direction": types.StringType, "protocol": types.StringType, "ports": types.StringType,
-		"sources": types.ListType{ElemType: types.StringType}, "destinations": types.ListType{ElemType: types.StringType}, "description": types.StringType,
-	}
-	rules, diags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: attrTypes}, models)
+	rules, diags := types.ListValueFrom(ctx, firewallRuleObjectType(), models)
 	diagnostics.Append(diags...)
 	state.Rules = rules
 	members := make([]FirewallMemberModel, 0, len(firewall.Members))
@@ -230,6 +322,21 @@ func setFirewallModel(ctx context.Context, state *FirewallResourceModel, firewal
 	memberList, memberDiags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: memberTypes}, members)
 	diagnostics.Append(memberDiags...)
 	state.Members = memberList
+}
+
+func firewallRuleObjectType() types.ObjectType {
+	return types.ObjectType{AttrTypes: map[string]attr.Type{
+		"direction": types.StringType, "action": types.StringType, "enabled": types.BoolType, "protocol": types.StringType, "ports": types.StringType,
+		"sources": types.ListType{ElemType: types.StringType}, "destinations": types.ListType{ElemType: types.StringType}, "description": types.StringType,
+	}}
+}
+
+func firewallOptionalBool(value types.Bool) *bool {
+	if value.IsNull() || value.IsUnknown() {
+		return nil
+	}
+	v := value.ValueBool()
+	return &v
 }
 
 func firewallStringList(ctx context.Context, values []string, diagnostics *diag.Diagnostics) types.List {

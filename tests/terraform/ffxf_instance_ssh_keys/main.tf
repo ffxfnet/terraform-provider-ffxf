@@ -16,10 +16,13 @@ variable "destroy_when" {
 }
 
 resource "ffxf_instance" "test" {
-  hostname     = "vm.example.net"
-  plan         = "nano"
-  region       = "montreal"
-  image        = "debian-13"
-  ssh_keys     = ["SHA256:key"]
-  destroy_when = var.destroy_when
+  hostname      = "vm.example.net"
+  plan          = "nano"
+  region        = "montreal"
+  image         = "debian-13"
+  ssh_keys      = ["SHA256:key"]
+  vpc           = 10
+  vpc_ip        = "10.0.0.15"
+  extra_disk_gb = 20
+  destroy_when  = var.destroy_when
 }

@@ -85,7 +85,7 @@ func TestVMAreaVMsDataSourceReadsPages(t *testing.T) {
 			t.Errorf("request=%s %v", r.URL.Path, r.URL.Query())
 		}
 		if calls == 1 {
-			_, _ = w.Write([]byte(`{"data":[{"id":1,"hostname":"web-1","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":"192.0.2.1","ipv6":null,"billing":{"mode":"hourly"}}],"meta":{"has_more":true,"next_cursor":"next"}}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":1,"hostname":"web-1","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":"192.0.2.1","ipv6":null,"billing":{"mode":"hourly"},"specs":{"disk_gb":40,"extra_disk_gb":20,"disk_resize":"resizing"}}],"meta":{"has_more":true,"next_cursor":"next"}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":2,"hostname":"web-2","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":null,"ipv6":"2001:db8::2","billing":{"mode":"hourly"}}],"meta":{"has_more":false,"next_cursor":null}}`))
@@ -114,7 +114,7 @@ func TestVMAreaVMsDataSourceReadsPages(t *testing.T) {
 	}
 	var items []VMAreaVMItemModel
 	response.Diagnostics.Append(got.VMs.ElementsAs(context.Background(), &items, false)...)
-	if response.Diagnostics.HasError() || len(items) != 2 || items[1].ID.ValueInt64() != 2 || !items[0].IPv6.IsNull() {
+	if response.Diagnostics.HasError() || len(items) != 2 || items[1].ID.ValueInt64() != 2 || !items[0].IPv6.IsNull() || items[0].DiskGB.ValueInt64() != 40 || items[0].ExtraDiskGB.ValueInt64() != 20 || items[0].DiskResize.ValueString() != "resizing" || !items[1].DiskGB.IsNull() {
 		t.Fatalf("items=%#v diags=%v", items, response.Diagnostics)
 	}
 }
@@ -253,5 +253,5 @@ func vmAreaResourceState(t *testing.T, r resource.Resource, model any) tfsdk.Sta
 }
 
 func vmAreaVMItemObjectType() types.ObjectType {
-	return types.ObjectType{AttrTypes: map[string]attr.Type{"id": types.Int64Type, "hostname": types.StringType, "status": types.StringType, "plan": types.StringType, "region": types.StringType, "image": types.StringType, "ipv4": types.StringType, "ipv6": types.StringType, "billing_mode": types.StringType}}
+	return types.ObjectType{AttrTypes: map[string]attr.Type{"id": types.Int64Type, "hostname": types.StringType, "status": types.StringType, "plan": types.StringType, "region": types.StringType, "image": types.StringType, "ipv4": types.StringType, "ipv6": types.StringType, "billing_mode": types.StringType, "disk_gb": types.Int64Type, "extra_disk_gb": types.Int64Type, "disk_resize": types.StringType}}
 }

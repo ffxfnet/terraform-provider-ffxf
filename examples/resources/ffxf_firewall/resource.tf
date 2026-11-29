@@ -1,7 +1,16 @@
 resource "ffxf_firewall" "web" {
-  name = "web"
+  name            = "web"
+  private_network = true
 
+  # Rules are evaluated in order; the first matching enabled rule wins.
   rules = [
+    {
+      protocol = "tcp"
+      ports    = "22"
+      sources  = ["203.0.113.99/32"]
+      action   = "deny"
+      enabled  = true
+    },
     {
       protocol = "tcp"
       ports    = "22"

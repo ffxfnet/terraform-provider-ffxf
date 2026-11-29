@@ -39,6 +39,9 @@ type VMAreaVMItemModel struct {
 	IPv4        types.String `tfsdk:"ipv4"`
 	IPv6        types.String `tfsdk:"ipv6"`
 	BillingMode types.String `tfsdk:"billing_mode"`
+	DiskGB      types.Int64  `tfsdk:"disk_gb"`
+	ExtraDiskGB types.Int64  `tfsdk:"extra_disk_gb"`
+	DiskResize  types.String `tfsdk:"disk_resize"`
 }
 type VMAreaVMNetworkModel struct {
 	VMID       types.Int64  `tfsdk:"vm_id"`
@@ -122,6 +125,9 @@ func (d *VMAreaVMsDataSource) Schema(ctx context.Context, req datasource.SchemaR
 		"status": schema.StringAttribute{Optional: true, Description: "Filter by VM lifecycle status.", Validators: []validator.String{VMAreaStringOneOfValidator{Values: []string{"pending_payment", "provisioning", "running", "stopped", "installing", "suspended", "deleting", "deleted", "unknown", "error"}}}}, "region": schema.StringAttribute{Optional: true, Description: "Filter by region slug."}, "billing": schema.StringAttribute{Optional: true, Description: "Filter by billing mode, hourly or monthly.", Validators: []validator.String{VMAreaStringOneOfValidator{Values: []string{"hourly", "monthly"}}}},
 		"vms": schema.ListNestedAttribute{Computed: true, Description: "Virtual machines matching the filters.", NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{Computed: true, Description: "Stable numeric VM ID."}, "hostname": schema.StringAttribute{Computed: true, Description: "VM hostname."}, "status": schema.StringAttribute{Computed: true, Description: "Current VM status."}, "plan": schema.StringAttribute{Computed: true, Description: "Plan slug."}, "region": schema.StringAttribute{Computed: true, Description: "Region slug."}, "image": schema.StringAttribute{Computed: true, Description: "Installed image slug."}, "ipv4": schema.StringAttribute{Computed: true, Description: "Public IPv4 address, if assigned."}, "ipv6": schema.StringAttribute{Computed: true, Description: "Public IPv6 address, if assigned."}, "billing_mode": schema.StringAttribute{Computed: true, Description: "Hourly or monthly billing mode."},
+			"disk_gb":       schema.Int64Attribute{Computed: true, Description: "System disk size in GB, including the extra disk."},
+			"extra_disk_gb": schema.Int64Attribute{Computed: true, Description: "Extra system disk in GB above the plan."},
+			"disk_resize":   schema.StringAttribute{Computed: true, Description: "Disk growth status: resizing, restart_to_use, or null."},
 		}}},
 	}}
 }
@@ -143,9 +149,15 @@ func (d *VMAreaVMsDataSource) Read(ctx context.Context, req datasource.ReadReque
 	}
 	items := make([]VMAreaVMItemModel, 0, len(vms))
 	for _, vm := range vms {
-		items = append(items, VMAreaVMItemModel{ID: types.Int64Value(int64(vm.ID)), Hostname: types.StringValue(vm.Hostname), Status: types.StringValue(vm.Status), Plan: types.StringValue(vm.Plan), Region: types.StringValue(vm.Region), Image: types.StringValue(vm.Image), IPv4: nullableString(vm.IPv4), IPv6: nullableString(vm.VMAreaIPv6), BillingMode: types.StringValue(vm.Billing.Mode)})
+		item := VMAreaVMItemModel{ID: types.Int64Value(int64(vm.ID)), Hostname: types.StringValue(vm.Hostname), Status: types.StringValue(vm.Status), Plan: types.StringValue(vm.Plan), Region: types.StringValue(vm.Region), Image: types.StringValue(vm.Image), IPv4: nullableString(vm.IPv4), IPv6: nullableString(vm.VMAreaIPv6), BillingMode: types.StringValue(vm.Billing.Mode), DiskGB: types.Int64Null(), ExtraDiskGB: types.Int64Null(), DiskResize: types.StringNull()}
+		if vm.Specs != nil {
+			item.DiskGB = types.Int64Value(vm.Specs.DiskGB)
+			item.ExtraDiskGB = types.Int64Value(vm.Specs.ExtraDiskGB)
+			item.DiskResize = nullableString(vm.Specs.DiskResize)
+		}
+		items = append(items, item)
 	}
-	list, diags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: map[string]attr.Type{"id": types.Int64Type, "hostname": types.StringType, "status": types.StringType, "plan": types.StringType, "region": types.StringType, "image": types.StringType, "ipv4": types.StringType, "ipv6": types.StringType, "billing_mode": types.StringType}}, items)
+	list, diags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: map[string]attr.Type{"id": types.Int64Type, "hostname": types.StringType, "status": types.StringType, "plan": types.StringType, "region": types.StringType, "image": types.StringType, "ipv4": types.StringType, "ipv6": types.StringType, "billing_mode": types.StringType, "disk_gb": types.Int64Type, "extra_disk_gb": types.Int64Type, "disk_resize": types.StringType}}, items)
 	resp.Diagnostics.Append(diags...)
 	data.VMs = list
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)

@@ -10,12 +10,20 @@ description: |-
 
 Creates and manages a metered FFXF Cloud load balancer in a private network. Configure pools and listeners with their dedicated resources.
 
+Monthly and yearly orders are charged from credit when available; otherwise
+`billing.pending_invoice` identifies the invoice to pay and the resource
+continues hourly until payment. Coupons apply only to the initial monthly or
+yearly period. The panel can create the resource without ordering the period
+if billing fails; check the returned billing object and any provider warning.
+
 ## Example Usage
 
 ```terraform
 resource "ffxf_load_balancer" "web" {
-  name = "website"
-  vpc  = ffxf_vpc.production.id
+  name         = "website"
+  vpc          = ffxf_vpc.production.id
+  billing_mode = "monthly"
+  # coupon = "PROMO"
 }
 
 resource "ffxf_load_balancer_pool" "frontend" {
@@ -58,6 +66,11 @@ resource "ffxf_load_balancer_listener" "https" {
 - `name` (String) Load balancer name, up to 64 characters.
 - `vpc` (Number) Private network ID whose machines may be targets.
 
+### Optional
+
+- `billing_mode` (String) Creation billing period: hourly (default), monthly, or yearly. Changes require replacement.
+- `coupon` (String) Creation promo code for the first monthly or yearly period. Changes require replacement.
+
 ### Read-Only
 
 - `billing` (Attributes) (see [below for nested schema](#nestedatt--billing))
@@ -79,7 +92,19 @@ Read-Only:
 
 - `currency` (String)
 - `mode` (String)
-- `rate` (String)
+- `rate` (String) Hourly rate, or null.
+- `price` (String) Period price, or null.
+- `renews_at` (String) Renewal timestamp, or null.
+- `pending_invoice` (Attributes) Unpaid period invoice, or null. (see [below](#nestedatt--billing--pending_invoice))
+
+<a id="nestedatt--billing--pending_invoice"></a>
+### Nested Schema for `billing.pending_invoice`
+
+Read-Only:
+
+- `id` (Number)
+- `mode` (String)
+- `url` (String)
 
 
 <a id="nestedatt--certificates"></a>

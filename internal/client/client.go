@@ -48,37 +48,56 @@ func (c *Client) bearerToken() string {
 }
 
 type CreateVmRequest struct {
-	Plan     string   `json:"plan"`
-	Region   string   `json:"region"`
-	Image    string   `json:"image"`
-	Hostname string   `json:"hostname"`
-	Billing  string   `json:"billing"`
-	SSHKeys  []string `json:"ssh_keys,omitempty"`
+	Plan        string   `json:"plan"`
+	Region      string   `json:"region"`
+	Image       string   `json:"image"`
+	Hostname    string   `json:"hostname"`
+	Billing     string   `json:"billing"`
+	SSHKeys     []string `json:"ssh_keys,omitempty"`
+	VPC         *int64   `json:"vpc,omitempty"`
+	VPCIP       *string  `json:"vpc_ip,omitempty"`
+	ExtraDiskGB *int64   `json:"extra_disk_gb,omitempty"`
 }
 
 type CreateVmResponse struct {
 	Data struct {
 		VM struct {
-			ID       int    `json:"id"`
-			Hostname string `json:"hostname"`
-			Status   string `json:"status"`
-			IPv4     string `json:"ipv4"`
-			IPv6     string `json:"ipv6"`
+			ID       int      `json:"id"`
+			Hostname string   `json:"hostname"`
+			Status   string   `json:"status"`
+			IPv4     *string  `json:"ipv4"`
+			IPv6     *string  `json:"ipv6"`
+			Specs    *VMSpecs `json:"specs"`
 		} `json:"vm"`
 		Action struct {
 			ID int `json:"id"`
 		} `json:"action"`
+		Invoice *VMInvoice `json:"invoice"`
 	} `json:"data"`
 }
 
+type VMSpecs struct {
+	DiskGB      int64   `json:"disk_gb"`
+	ExtraDiskGB int64   `json:"extra_disk_gb"`
+	DiskResize  *string `json:"disk_resize"`
+}
+
+type VMInvoice struct {
+	ID       int64  `json:"id"`
+	Total    string `json:"total"`
+	Currency string `json:"currency"`
+	URL      string `json:"url"`
+}
+
 type VM struct {
-	ID       int     `json:"id"`
-	Hostname string  `json:"hostname"`
-	Status   string  `json:"status"`
-	Plan     string  `json:"plan"`
-	Region   string  `json:"region"`
-	Image    string  `json:"image"`
-	IPv4     *string `json:"ipv4"`
+	ID       int      `json:"id"`
+	Hostname string   `json:"hostname"`
+	Status   string   `json:"status"`
+	Plan     string   `json:"plan"`
+	Region   string   `json:"region"`
+	Image    string   `json:"image"`
+	IPv4     *string  `json:"ipv4"`
+	Specs    *VMSpecs `json:"specs"`
 	Billing  struct {
 		Mode string `json:"mode"`
 	} `json:"billing"`
@@ -124,17 +143,29 @@ type RegionsResponse struct {
 }
 
 type Plan struct {
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	VCPU        int      `json:"vcpu"`
-	MemoryMB    int      `json:"memory_mb"`
-	DiskGB      int      `json:"disk_gb"`
-	TrafficTB   *float64 `json:"traffic_tb"`
-	PortMbps    int      `json:"port_mbps"`
-	Regions     []string `json:"regions"`
-	Status      string   `json:"status"`
-	Prices      []Price  `json:"prices"`
+	Slug        string            `json:"slug"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	VCPU        int               `json:"vcpu"`
+	MemoryMB    int               `json:"memory_mb"`
+	DiskGB      int               `json:"disk_gb"`
+	TrafficTB   *float64          `json:"traffic_tb"`
+	PortMbps    int               `json:"port_mbps"`
+	Regions     []string          `json:"regions"`
+	Status      string            `json:"status"`
+	Prices      []Price           `json:"prices"`
+	ExtraDisk   []ExtraDiskOption `json:"extra_disk"`
+}
+
+type ExtraDiskOption struct {
+	GB     int              `json:"gb"`
+	Prices []ExtraDiskPrice `json:"prices"`
+}
+
+type ExtraDiskPrice struct {
+	Currency string  `json:"currency"`
+	Monthly  string  `json:"monthly"`
+	Annual   *string `json:"annual"`
 }
 
 type Price struct {

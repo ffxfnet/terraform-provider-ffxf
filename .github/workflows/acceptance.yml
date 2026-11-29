@@ -9,7 +9,7 @@ on:
         options: [all, vm, loadbalancer, access, database, account, runners]
         default: all
       enable_beta:
-        description: With area "all", also run the beta areas (database, runners). Billed; needs beta access.
+        description: With area "all", also run database (beta) and runners. Database use is billed and requires beta access.
         type: boolean
         default: false
 

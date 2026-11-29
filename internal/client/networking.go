@@ -16,6 +16,8 @@ var ErrNetworkResourceNotFound = errors.New("network resource not found")
 
 type FirewallRule struct {
 	Direction    string   `json:"direction,omitempty"`
+	Action       string   `json:"action,omitempty"`
+	Enabled      *bool    `json:"enabled,omitempty"`
 	Protocol     string   `json:"protocol"`
 	Ports        *string  `json:"ports,omitempty"`
 	Sources      []string `json:"sources,omitempty"`
@@ -30,11 +32,12 @@ type FirewallMember struct {
 }
 
 type Firewall struct {
-	ID        int64            `json:"id"`
-	Name      string           `json:"name"`
-	Rules     []FirewallRule   `json:"rules"`
-	Members   []FirewallMember `json:"members"`
-	CreatedAt string           `json:"created_at"`
+	ID             int64            `json:"id"`
+	Name           string           `json:"name"`
+	PrivateNetwork *bool            `json:"private_network"`
+	Rules          []FirewallRule   `json:"rules"`
+	Members        []FirewallMember `json:"members"`
+	CreatedAt      string           `json:"created_at"`
 }
 
 type FirewallResponse struct {
@@ -96,9 +99,18 @@ type LoadBalancerCertificate struct {
 }
 
 type LoadBalancerBilling struct {
-	Mode     string `json:"mode"`
-	Rate     string `json:"rate"`
-	Currency string `json:"currency"`
+	Mode           string                      `json:"mode"`
+	Rate           *string                     `json:"rate"`
+	Price          *string                     `json:"price"`
+	Currency       string                      `json:"currency"`
+	RenewsAt       *string                     `json:"renews_at"`
+	PendingInvoice *LoadBalancerPendingInvoice `json:"pending_invoice"`
+}
+
+type LoadBalancerPendingInvoice struct {
+	ID   int64  `json:"id"`
+	Mode string `json:"mode"`
+	URL  string `json:"url"`
 }
 
 type LoadBalancer struct {
@@ -169,21 +181,27 @@ func (c *Client) GetFirewall(ctx context.Context, id int64) (*FirewallResponse, 
 	return &result, err
 }
 
-func (c *Client) CreateFirewall(ctx context.Context, name string, rules []FirewallRule) (*FirewallResponse, error) {
+func (c *Client) CreateFirewall(ctx context.Context, name string, rules []FirewallRule, privateNetwork ...*bool) (*FirewallResponse, error) {
 	var result FirewallResponse
 	body := map[string]any{"name": name}
 	if rules != nil {
 		body["rules"] = rules
 	}
+	if len(privateNetwork) > 0 && privateNetwork[0] != nil {
+		body["private_network"] = *privateNetwork[0]
+	}
 	err := c.networkRequest(ctx, http.MethodPost, "/firewalls", body, &result, http.StatusCreated)
 	return &result, err
 }
 
-func (c *Client) UpdateFirewall(ctx context.Context, id int64, name string, rules []FirewallRule) (*FirewallResponse, error) {
+func (c *Client) UpdateFirewall(ctx context.Context, id int64, name string, rules []FirewallRule, privateNetwork ...*bool) (*FirewallResponse, error) {
 	var result FirewallResponse
 	body := map[string]any{"name": name}
 	if rules != nil {
 		body["rules"] = rules
+	}
+	if len(privateNetwork) > 0 && privateNetwork[0] != nil {
+		body["private_network"] = *privateNetwork[0]
 	}
 	err := c.networkRequest(ctx, http.MethodPut, networkIDPath("firewalls", id), body, &result, http.StatusOK)
 	return &result, err
@@ -218,10 +236,16 @@ func (c *Client) GetLoadBalancer(ctx context.Context, id int64) (*LoadBalancerRe
 	return &result, err
 }
 
-func (c *Client) CreateLoadBalancer(ctx context.Context, name string, vpcID int64, idempotencyKey string) (*LoadBalancerResponse, error) {
+func (c *Client) CreateLoadBalancer(ctx context.Context, name string, vpcID int64, idempotencyKey string, options ...map[string]any) (*LoadBalancerResponse, error) {
 	var result LoadBalancerResponse
 	path := "/load-balancers"
-	err := c.networkRequestWithHeaders(ctx, http.MethodPost, path, map[string]any{"name": name, "vpc": vpcID}, &result, []int{http.StatusAccepted}, map[string]string{"Idempotency-Key": idempotencyKey})
+	body := map[string]any{"name": name, "vpc": vpcID}
+	if len(options) > 0 {
+		for key, value := range options[0] {
+			body[key] = value
+		}
+	}
+	err := c.networkRequestWithHeaders(ctx, http.MethodPost, path, body, &result, []int{http.StatusAccepted}, map[string]string{"Idempotency-Key": idempotencyKey})
 	return &result, err
 }
 
@@ -373,20 +397,31 @@ func (c *Client) networkRequestWithHeaders(ctx context.Context, method, path str
 	return fmt.Errorf("API HTTP error %d during %s %s%s", response.StatusCode, method, path, apiErrorDetail(response))
 }
 
-// apiErrorDetail returns ": code: message" from the API error envelope, or "" when the body has none.
+// apiErrorDetail formats the API error envelope, including any structured details.
 func apiErrorDetail(response *http.Response) string {
 	var envelope struct {
 		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code    string          `json:"code"`
+			Message string          `json:"message"`
+			Details json.RawMessage `json:"details"`
 		} `json:"error"`
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-	if err != nil || json.Unmarshal(body, &envelope) != nil || envelope.Error.Message == "" {
+	if err != nil || json.Unmarshal(body, &envelope) != nil {
 		return ""
 	}
-	if envelope.Error.Code == "" {
-		return ": " + envelope.Error.Message
+	detail := ""
+	if envelope.Error.Message != "" {
+		if envelope.Error.Code != "" {
+			detail = ": " + envelope.Error.Code
+		}
+		detail += ": " + envelope.Error.Message
 	}
-	return ": " + envelope.Error.Code + ": " + envelope.Error.Message
+	if len(envelope.Error.Details) != 0 && !bytes.Equal(envelope.Error.Details, []byte("null")) {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, envelope.Error.Details); err == nil {
+			detail += ": details: " + compact.String()
+		}
+	}
+	return detail
 }

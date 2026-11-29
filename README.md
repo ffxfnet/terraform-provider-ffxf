@@ -6,6 +6,8 @@ The provider supports `ffxf_instance`, `ffxf_vpc`, `ffxf_firewall`, `ffxf_firewa
 
 Use firewalls to manage inbound and outbound rules, then attach them to machines with `ffxf_firewall_member`. Load balancers are attached to a private network and configured with pools (including their complete target sets) and listeners (including their complete routing rules). HTTPS certificates are managed by FFXF Cloud. The instance resource tracks its assigned ID and IPv4 address, and applies hostname changes in place. Changes to plan, region, image, or billing replace the instance; changing a load balancer's VPC also requires replacement.
 
+An instance can join a VPC at creation using `vpc` and optionally `vpc_ip`; do not also manage that attachment with `ffxf_vpc_member`. Set `extra_disk_gb` to a size offered by the plan to grow the system disk; increases are in place, require the `vm:create` permission, and cannot be reversed. For a prepaid VM, an unpaid upgrade invoice must be paid before applying again. `disk_resize` reports whether growth is in progress or the guest must take the new space.
+
 ## Configuration
 
 Provide an FFXF Cloud API token in the provider configuration or set the `FFXF_TOKEN` environment variable. The API endpoint is optional; it defaults to `https://api.ffxf.net/v1`. Set `FFXF_ENDPOINT` to override it through the environment.
@@ -52,6 +54,28 @@ data "ffxf_region" "montreal" {
 
 The `billing` argument is optional and defaults to `hourly`. The provider also accepts `FFXF_TOKEN` instead of setting `token` in the provider block. Mark the variable holding your token as sensitive and avoid committing credentials to version control.
 
+For a fixed private address and additional system disk at creation:
+
+```hcl
+resource "ffxf_vpc" "private" {
+  name   = "private"
+  cidr   = "10.0.0.0/24"
+  region = "montreal"
+}
+
+resource "ffxf_instance" "private_web" {
+  hostname      = "private-web-01"
+  plan          = "nano"
+  region        = "montreal"
+  image         = "debian-13"
+  vpc           = ffxf_vpc.private.id
+  vpc_ip        = "10.0.0.15"
+  extra_disk_gb = 20
+}
+```
+
+Check `data.ffxf_plan` or `data.ffxf_plans` for the extra disk sizes offered by a plan before choosing one.
+
 ## GitHub Actions OIDC
 
 The provider accepts a GitHub Actions OIDC token through `FFXF_TOKEN`, just like an API token. Request the token with the audience generated for your FFXF OIDC provider, then pass it to OpenTofu as `FFXF_TOKEN`. The workflow must grant `id-token: write`.
@@ -73,9 +97,9 @@ The OIDC acceptance workflow (`.github/workflows/acceptance.yml`) runs one job p
 | `access` | policy, role, API key, OIDC binding (all new, so the workflow's own access is untouched) | policies, roles, API keys, OIDC providers |
 | `loadbalancer` | VPC, instance, VPC membership, load balancer, pool with the VM as target, listener | nothing |
 | `database` (beta) | VPC, managed database, fork, user, logical database | database options, credentials, inventory |
-| `runners` (beta) | nothing | runners, runner jobs |
+| `runners` | nothing | runners, runner jobs |
 
-`all` runs `vm`, `account`, `access` and `loadbalancer`; set `enable_beta` to add `database` and `runners`, which are billed and need beta access. `ffxf_vm_reinstall`, `ffxf_vm_backup_restore` and `ffxf_account_budget` and `ffxf_database_restore` are not exercised there because they wipe a disk or change account-wide settings. Every resource and data source also has mock-based OpenTofu tests in `tests/terraform`, run with `sh tests/terraform/run.sh`.
+`all` runs `vm`, `account`, `access` and `loadbalancer`; set `enable_beta` to also run `database` and `runners`. Database access is in beta; runners are open to every account but still need a GitHub App installation linked in the console and support private repositories only. `ffxf_vm_reinstall`, `ffxf_vm_backup_restore` and `ffxf_account_budget` and `ffxf_database_restore` are not exercised there because they wipe a disk or change account-wide settings. Every resource and data source also has mock-based OpenTofu tests in `tests/terraform`, run with `sh tests/terraform/run.sh`.
 
 Grant only the permissions needed by the configuration. The OIDC binding acts through a role whose policies list `service:action` names; the access-management actions (`policy:*`, `role:*`, `api-key:*`, `oidc-*:*`) only control who can manage keys and bindings and do not authorize any of the calls below. A call outside the policies is refused with `403 insufficient_scope`. Catalog lookups for regions, plans, and images are public.
 

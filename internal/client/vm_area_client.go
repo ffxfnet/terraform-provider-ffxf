@@ -108,6 +108,20 @@ type VMAreaActionResponse struct {
 	} `json:"data"`
 }
 
+type VMDiskGrowthResponse struct {
+	Data struct {
+		VM      VM         `json:"vm"`
+		Invoice *VMInvoice `json:"invoice"`
+	} `json:"data"`
+}
+
+func (c *Client) GrowVMDisk(ctx context.Context, vmID, extraDiskGB int64, key string) (*VMDiskGrowthResponse, error) {
+	var result VMDiskGrowthResponse
+	path := networkIDPath("vms", vmID) + "/disk"
+	err := c.networkRequestWithHeaders(ctx, http.MethodPost, path, map[string]int64{"extra_disk_gb": extraDiskGB}, &result, []int{http.StatusAccepted}, map[string]string{"Idempotency-Key": key})
+	return &result, err
+}
+
 func (c *Client) VMAreaListVMs(ctx context.Context, status, region, billing string) ([]VM, error) {
 	var all []VM
 	cursor := ""
