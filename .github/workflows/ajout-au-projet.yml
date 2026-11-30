@@ -10,9 +10,17 @@ permissions: {}
 
 jobs:
   ajout:
-    runs-on: ubuntu-latest
+    runs-on: ffxf-2vcpu-ubuntu-2404
     steps:
+      - name: Generate token
+        id: app-token
+        uses: actions/create-github-app-token@df432ceedc7162793a195dd1713ff69aefc7379e # v2.0.6
+        with:
+          app-id: ${{ vars.PROJECT_APP_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          owner: ffxfnet
+
       - uses: actions/add-to-project@5afcf98fcd03f1c2f92c3c83f58ae24323cc57fd # v2.0.0
         with:
-          project-url: https://github.com/orgs/ffxfnet/projects/6
-          github-token: ${{ secrets.ADD_TO_PROJECT_PAT }}
+          project-url: https://github.com/orgs/ffxfnet/projects/1
+          github-token: ${{ steps.app-token.outputs.token }}
