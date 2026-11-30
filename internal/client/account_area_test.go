@@ -53,7 +53,7 @@ func TestAccountAreaClientOperations(t *testing.T) {
 			if !strings.Contains(string(body), `"name":"work"`) || !strings.Contains(string(body), `"public_key":"ssh-ed25519 abc"`) {
 				t.Errorf("key body = %s", body)
 			}
-			w.WriteHeader(http.StatusCreated)
+			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"data":{"id":7,"fingerprint":"SHA256:x"}}`))
 		case "DELETE /ssh-keys/7":
 			w.WriteHeader(http.StatusNoContent)
