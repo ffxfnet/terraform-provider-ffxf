@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	resourceSchema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -122,6 +123,17 @@ func TestInstanceUpdateChangesHostname(t *testing.T) {
 	}
 	if got.Hostname.ValueString() != "web-02" {
 		t.Errorf("Update() Hostname = %q, want web-02", got.Hostname.ValueString())
+	}
+
+	var schemaResp resource.SchemaResponse
+	instance.Schema(context.Background(), resource.SchemaRequest{}, &schemaResp)
+	idAttr, ok := schemaResp.Schema.Attributes["id"].(resourceSchema.Int64Attribute)
+	if !ok || len(idAttr.PlanModifiers) == 0 {
+		t.Fatal("instance id attribute must use UseStateForUnknown plan modifier so in-place updates do not mark id unknown")
+	}
+	ipv4Attr, ok := schemaResp.Schema.Attributes["ipv4"].(resourceSchema.StringAttribute)
+	if !ok || len(ipv4Attr.PlanModifiers) == 0 {
+		t.Fatal("instance ipv4 attribute must use UseStateForUnknown plan modifier")
 	}
 }
 

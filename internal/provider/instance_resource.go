@@ -55,8 +55,9 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 		Description: "Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, image, or billing mode replaces the machine; changing the hostname updates it in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
-				Computed:    true,
-				Description: "Numeric ID assigned to the virtual machine by FFXF Cloud.",
+				Computed:      true,
+				Description:   "Numeric ID assigned to the virtual machine by FFXF Cloud.",
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"hostname": schema.StringAttribute{
 				Required:    true,
@@ -83,8 +84,9 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"ipv4": schema.StringAttribute{
-				Computed:    true,
-				Description: "Public IPv4 address assigned to the machine, when available.",
+				Computed:      true,
+				Description:   "Public IPv4 address assigned to the machine, when available.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"vpc": schema.Int64Attribute{
 				Optional: true, Description: "Private network ID to attach at creation. This creation-only setting is not refreshed for network drift; do not manage the same attachment with ffxf_vpc_member.",
