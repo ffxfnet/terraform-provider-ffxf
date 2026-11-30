@@ -136,7 +136,7 @@ resource "ffxf_vm_eject_iso" "acceptance" {
 }
 
 data "ffxf_vm_network" "acceptance" {
-  vm_id = tonumber(ffxf_instance.acceptance.id)
+  vm_id = ffxf_instance.acceptance.id
 
   lifecycle {
     postcondition {
@@ -152,6 +152,10 @@ data "ffxf_vm_network" "acceptance" {
 resource "ffxf_vm_ipv6_address" "acceptance" {
   vm_id   = ffxf_instance.acceptance.id
   address = cidrhost(strcontains(data.ffxf_vm_network.acceptance.ipv6_prefix, "/") ? data.ffxf_vm_network.acceptance.ipv6_prefix : "${data.ffxf_vm_network.acceptance.ipv6_prefix}/64", 66)
+
+  lifecycle {
+    ignore_changes = [address]
+  }
 }
 
 # ffxf_vm_rdns is not exercised: the API only accepts a hostname that already resolves to the address,
