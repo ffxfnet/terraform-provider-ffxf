@@ -78,6 +78,40 @@ func TestAccountAreaSSHKeyLifecycleAndNotFound(t *testing.T) {
 	if !missingRead.State.Raw.IsNull() {
 		t.Fatal("missing SSH key should be removed")
 	}
+
+	postCalls := 0
+	deletedExisting := false
+	replaceServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /ssh-keys":
+			postCalls++
+			if postCalls == 1 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"data":{"id":9,"name":"stale-name","fingerprint":"SHA256:abc","public_key":"ssh-ed25519 public","created_at":"2026-01-01T00:00:00Z"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"id":10,"name":"deploy","fingerprint":"SHA256:abc","public_key":"ssh-ed25519 public","created_at":"2026-01-01T00:00:00Z"}}`))
+		case "DELETE /ssh-keys/9":
+			deletedExisting = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer replaceServer.Close()
+	replaceRes := &AccountAreaSSHKeyResource{client: testAPIClient(replaceServer)}
+	replaceCreated := resource.CreateResponse{State: tfsdk.State{Schema: sch.Schema}}
+	replaceRes.Create(ctx, resource.CreateRequest{Plan: plan}, &replaceCreated)
+	if replaceCreated.Diagnostics.HasError() || !deletedExisting || postCalls != 2 {
+		t.Fatalf("replace diagnostics = %v, deletedExisting = %t, postCalls = %d", replaceCreated.Diagnostics, deletedExisting, postCalls)
+	}
+	var replaced AccountAreaSSHKeyResourceModel
+	replaceCreated.Diagnostics.Append(replaceCreated.State.Get(ctx, &replaced)...)
+	if replaced.Name.ValueString() != "deploy" || replaced.ID.ValueInt64() != 10 {
+		t.Fatalf("replaced key = %#v", replaced)
+	}
 }
 
 func TestAccountAreaVPCMemberLifecycleMoveAndRemoval(t *testing.T) {

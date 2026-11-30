@@ -57,10 +57,23 @@ func (r *AccountAreaSSHKeyResource) Create(ctx context.Context, req resource.Cre
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	key, err := r.client.AccountAreaCreateSSHKey(ctx, plan.Name.ValueString(), plan.PublicKey.ValueString())
+	name := plan.Name.ValueString()
+	publicKey := plan.PublicKey.ValueString()
+	key, err := r.client.AccountAreaCreateSSHKey(ctx, name, publicKey)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create FFXF SSH key", err.Error())
 		return
+	}
+	if key.Data.Name != "" && key.Data.Name != name {
+		if delErr := r.client.AccountAreaDeleteSSHKey(ctx, int64(key.Data.ID)); delErr != nil && !errors.Is(delErr, client.ErrNetworkResourceNotFound) {
+			resp.Diagnostics.AddError("Unable to replace existing FFXF SSH key", delErr.Error())
+			return
+		}
+		key, err = r.client.AccountAreaCreateSSHKey(ctx, name, publicKey)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to create FFXF SSH key", err.Error())
+			return
+		}
 	}
 	accountAreaSetSSHKeyResource(&plan, key.Data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
