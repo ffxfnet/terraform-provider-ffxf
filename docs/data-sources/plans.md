@@ -46,6 +46,7 @@ Read-Only:
 
 - `description` (String) Intended workload.
 - `disk_gb` (Number) Disk size in GiB.
+- `extra_disk` (Attributes List) Available extra system disk sizes and their prices on top of the plan. Hourly prices are available through a dry run. (see [below for nested schema](#nestedatt--plans--extra_disk))
 - `memory_mb` (Number) Memory in MiB.
 - `name` (String) Display name.
 - `port_mbps` (Number) Network port speed in Mbps.
@@ -55,6 +56,23 @@ Read-Only:
 - `status` (String) Plan availability status.
 - `traffic_tb` (Number) Included traffic in TiB, when metered.
 - `vcpu` (Number) Virtual CPU count.
+
+<a id="nestedatt--plans--extra_disk"></a>
+### Nested Schema for `plans.extra_disk`
+
+Read-Only:
+
+- `gb` (Number) Extra system disk size in GB.
+- `prices` (Attributes List) Prices by currency as decimal strings. (see [below for nested schema](#nestedatt--plans--extra_disk--prices))
+
+<a id="nestedatt--plans--extra_disk--prices"></a>
+### Nested Schema for `plans.extra_disk.prices`
+
+Read-Only:
+
+- `annual` (String) Annual price, or null when unavailable.
+- `currency` (String) Currency code.
+- `monthly` (String) Monthly price.
 
 <a id="nestedatt--plans--prices"></a>
 ### Nested Schema for `plans.prices`

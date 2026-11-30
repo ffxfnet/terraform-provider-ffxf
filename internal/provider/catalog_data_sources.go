@@ -103,6 +103,7 @@ type PlanDataSourceModel struct {
 	Regions     types.List    `tfsdk:"regions"`
 	Status      types.String  `tfsdk:"status"`
 	Prices      types.List    `tfsdk:"prices"`
+	ExtraDisk   types.List    `tfsdk:"extra_disk"`
 }
 
 func NewPlanDataSource() datasource.DataSource {
@@ -127,6 +128,7 @@ func (d *PlanDataSource) Schema(ctx context.Context, req datasource.SchemaReques
 			"port_mbps":   schema.Int64Attribute{Computed: true, Description: "Network port speed in Mbps."},
 			"regions":     schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Region slugs where the plan is offered."},
 			"status":      schema.StringAttribute{Computed: true, Description: "Availability status of the plan."},
+			"extra_disk":  extraDiskAttribute(),
 			"prices": schema.ListNestedAttribute{
 				Computed:    true,
 				Description: "Prices by currency. Monetary amounts are decimal strings to avoid rounding errors.",
@@ -209,6 +211,7 @@ func (d *PlanDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	prices, diags := types.ListValue(types.ObjectType{AttrTypes: priceAttributeTypes}, priceValues)
 	resp.Diagnostics.Append(diags...)
 	data.Prices = prices
+	data.ExtraDisk = extraDiskValue(plan.Data.ExtraDisk, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 

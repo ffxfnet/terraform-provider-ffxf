@@ -456,7 +456,7 @@ func TestVMAreaResourceErrorAndReadBranches(t *testing.T) {
 func TestVMAreaRegistrationNullableHelpersAndNotFoundPaths(t *testing.T) {
 	resources := vmAreaResources()
 	datasources := vmAreaDataSources()
-	if len(resources) != 5 || len(datasources) != 5 {
+	if len(resources) != 6 || len(datasources) != 5 {
 		t.Fatalf("registered resources=%d data sources=%d", len(resources), len(datasources))
 	}
 	for _, factory := range append(resources, func() resource.Resource { return NewVMAreaIPv6AddressResource() }, func() resource.Resource { return NewVMAreaRDNSResource() }, func() resource.Resource { return NewVMAreaPowerStateResource() }, func() resource.Resource { return NewVMAreaReinstallResource() }, func() resource.Resource { return NewVMAreaBackupRestoreResource() }) {

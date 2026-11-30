@@ -10,12 +10,24 @@ description: |-
 
 Creates and manages a FFXF Cloud database. Databases are in beta; an account without database access receives HTTP 403.
 
+Monthly and yearly periods are charged from credit when available; otherwise
+the database remains hourly until its invoice is paid. `billing` represents
+the pending period while an invoice is outstanding; inspect
+`jsondecode(database_json).billing` for the actual mode and pending invoice.
+Coupons apply only to the initial monthly or yearly period and cannot be changed later. If the panel
+creates the database but cannot order the period, a warning is emitted and the
+next refresh reports the actual mode. Billing changes are not supported by the
+database API; reconcile billing in the console or configuration. The provider
+reports an error rather than automatically replacing a database over billing drift.
+
 ## Example Usage
 
 ```terraform
 resource "ffxf_database" "example" {
-  name = "orders"
-  vpc  = 123
+  name    = "orders"
+  vpc     = 123
+  billing = "monthly"
+  # coupon = "PROMO"
 }
 ```
 
@@ -29,7 +41,8 @@ resource "ffxf_database" "example" {
 
 ### Optional
 
-- `billing` (String) Billing period: hourly, monthly, or yearly.
+- `billing` (String) Creation billing period: hourly, monthly, or yearly. A pending invoice's requested period is shown until paid; actual billing and invoice details are in database_json. Billing changes are not supported.
+- `coupon` (String) Creation promo code for the first monthly or yearly period. Changes are not supported.
 - `disk_cap_gb` (Number) Maximum disk usage in GB, from 1 to 1000.
 - `engine` (String) Database engine: postgresql, mysql (Percona Server), mariadb, or valkey.
 - `eviction_policy` (String) Valkey eviction policy; not used by other engines.

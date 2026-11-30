@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every OpenTofu native test in tests/terraform against a freshly built provider.
+# Runs the mock OpenTofu tests against a freshly built provider.
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -17,6 +17,6 @@ provider_installation {
 }
 EOF
 
-for test_dir in "$repo_root"/tests/terraform/*/; do
+for test_dir in "$repo_root"/tests/terraform/*/ "$repo_root"/tests/acceptance/account/ "$repo_root"/tests/acceptance/vm/ "$repo_root"/tests/acceptance/database/ "$repo_root"/tests/acceptance/loadbalancer/; do
   (cd "$test_dir" && TF_CLI_CONFIG_FILE="$tmp_dir/tfrc" tofu test)
 done

@@ -35,6 +35,7 @@ type databaseResourceModel struct {
 	Version              types.String `tfsdk:"version"`
 	SizeGB               types.Int64  `tfsdk:"size_gb"`
 	Billing              types.String `tfsdk:"billing"`
+	Coupon               types.String `tfsdk:"coupon"`
 	MaintenanceDay       types.Int64  `tfsdk:"maintenance_day"`
 	MaintenanceHour      types.Int64  `tfsdk:"maintenance_hour"`
 	DiskCapGB            types.Int64  `tfsdk:"disk_cap_gb"`
@@ -76,7 +77,8 @@ func (r *databaseResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 		"engine":                 schema.StringAttribute{Optional: true, Computed: true, Description: "Database engine: postgresql, mysql (Percona Server), mariadb, or valkey."},
 		"version":                schema.StringAttribute{Optional: true, Computed: true, Description: "Major engine version. Defaults to the latest version available in database options."},
 		"size_gb":                schema.Int64Attribute{Optional: true, Computed: true, Description: "Database memory size in GB. Resizing is in place and supports increases only."},
-		"billing":                schema.StringAttribute{Optional: true, Computed: true, Description: "Billing period: hourly, monthly, or yearly."},
+		"billing":                schema.StringAttribute{Optional: true, Computed: true, Description: "Creation billing period: hourly, monthly, or yearly. A pending invoice's requested period is shown until paid; actual billing and invoice details are in database_json. Billing changes are not supported."},
+		"coupon":                 schema.StringAttribute{Optional: true, Description: "Creation promo code for the first monthly or yearly period. Changes are not supported."},
 		"maintenance_day":        schema.Int64Attribute{Optional: true, Computed: true, Description: "Weekly maintenance day, where 0 is Sunday."},
 		"maintenance_hour":       schema.Int64Attribute{Optional: true, Computed: true, Description: "Weekly maintenance hour in the database's timezone."},
 		"disk_cap_gb":            schema.Int64Attribute{Optional: true, Computed: true, Description: "Maximum disk usage in GB, from 1 to 1000."},
@@ -127,6 +129,9 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 	if !plan.Billing.IsNull() && !plan.Billing.IsUnknown() {
 		body["billing"] = plan.Billing.ValueString()
 	}
+	if !plan.Coupon.IsNull() && !plan.Coupon.IsUnknown() {
+		body["coupon"] = plan.Coupon.ValueString()
+	}
 	database, err := r.client.DatabaseCreate(ctx, body, uuid.NewString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating FFXF database", err.Error())
@@ -135,12 +140,19 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 	ready, err := databaseWaitReady(ctx, r.client, database.Data)
 	if err != nil {
 		// Persist the created database so Terraform marks it tainted instead of leaking it.
+		requestedBilling := plan.Billing
 		databaseSetResourceModel(ctx, &plan, database.Data, &resp.Diagnostics)
+		preserveDatabaseBilling(&plan, requestedBilling, &resp.Diagnostics)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		resp.Diagnostics.AddError("Error waiting for FFXF database readiness", err.Error())
 		return
 	}
+	requestedBilling := plan.Billing
 	databaseSetResourceModel(ctx, &plan, ready, &resp.Diagnostics)
+	preserveDatabaseBilling(&plan, requestedBilling, &resp.Diagnostics)
+	if !requestedBilling.IsNull() && !requestedBilling.IsUnknown() && (len(ready.Billing) == 0 || string(ready.Billing) == "null") {
+		resp.Diagnostics.AddWarning("Billing period unavailable", "The database was created, but its billing status is unavailable. Check billing in the console.")
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 func (r *databaseResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -166,6 +178,15 @@ func (r *databaseResource) Update(ctx context.Context, req resource.UpdateReques
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	requestedBilling := plan.Billing
+	if !requestedBilling.IsUnknown() && !requestedBilling.Equal(state.Billing) {
+		resp.Diagnostics.AddError("Database billing changes are not supported", "The database API only accepts billing on creation. Change billing in the console, or reconcile the configuration with the actual or pending billing period. The provider will not replace the database automatically.")
+		return
+	}
+	if !plan.Coupon.IsUnknown() && !plan.Coupon.Equal(state.Coupon) {
+		resp.Diagnostics.AddError("Database coupon changes are not supported", "Coupons can only be used when creating the database. The provider will not replace the database automatically.")
 		return
 	}
 	body := map[string]any{}
@@ -208,7 +229,18 @@ func (r *databaseResource) Update(ctx context.Context, req resource.UpdateReques
 		}
 		databaseSetResourceModel(ctx, &plan, current.Data, &resp.Diagnostics)
 	}
+	preserveDatabaseBilling(&plan, requestedBilling, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func preserveDatabaseBilling(model *databaseResourceModel, requested types.String, diagnostics *diag.Diagnostics) {
+	if requested.IsNull() || requested.IsUnknown() {
+		return
+	}
+	if !model.Billing.IsNull() && !model.Billing.IsUnknown() && !model.Billing.Equal(requested) {
+		diagnostics.AddWarning("Billing period differs", "The requested billing period is neither active nor pending. Check billing in the console; the next refresh will report the actual period.")
+	}
+	model.Billing = requested
 }
 func (r *databaseResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state databaseResourceModel
@@ -335,13 +367,20 @@ func databaseSetResourceModel(ctx context.Context, model *databaseResourceModel,
 	}
 	if len(value.Billing) > 0 && string(value.Billing) != "null" {
 		var billing struct {
-			Mode string `json:"mode"`
+			Mode           string `json:"mode"`
+			PendingInvoice *struct {
+				Mode string `json:"mode"`
+			} `json:"pending_invoice"`
 		}
 		if err := json.Unmarshal(value.Billing, &billing); err != nil {
 			diagnostics.AddError("Unable to decode database billing", err.Error())
+		} else if billing.PendingInvoice != nil && billing.PendingInvoice.Mode != "" {
+			model.Billing = types.StringValue(billing.PendingInvoice.Mode)
 		} else if billing.Mode != "" {
 			model.Billing = types.StringValue(billing.Mode)
 		}
+	} else if model.Billing.IsUnknown() {
+		model.Billing = types.StringNull()
 	}
 	var disk struct {
 		CapGB int64 `json:"cap_gb"`

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,7 @@ type Client struct {
 	Token      string
 	TokenFile  string
 	HTTPClient *http.Client
+	RetryDelay time.Duration
 }
 
 func NewClient(baseURL, token string) *Client {
@@ -31,6 +31,7 @@ func NewClient(baseURL, token string) *Client {
 		BaseURL:    baseURL,
 		Token:      token,
 		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+		RetryDelay: 200 * time.Millisecond,
 	}
 }
 
@@ -48,37 +49,56 @@ func (c *Client) bearerToken() string {
 }
 
 type CreateVmRequest struct {
-	Plan     string   `json:"plan"`
-	Region   string   `json:"region"`
-	Image    string   `json:"image"`
-	Hostname string   `json:"hostname"`
-	Billing  string   `json:"billing"`
-	SSHKeys  []string `json:"ssh_keys,omitempty"`
+	Plan        string   `json:"plan"`
+	Region      string   `json:"region"`
+	Image       string   `json:"image"`
+	Hostname    string   `json:"hostname"`
+	Billing     string   `json:"billing"`
+	SSHKeys     []string `json:"ssh_keys,omitempty"`
+	VPC         *int64   `json:"vpc,omitempty"`
+	VPCIP       *string  `json:"vpc_ip,omitempty"`
+	ExtraDiskGB *int64   `json:"extra_disk_gb,omitempty"`
 }
 
 type CreateVmResponse struct {
 	Data struct {
 		VM struct {
-			ID       int    `json:"id"`
-			Hostname string `json:"hostname"`
-			Status   string `json:"status"`
-			IPv4     string `json:"ipv4"`
-			IPv6     string `json:"ipv6"`
+			ID       int      `json:"id"`
+			Hostname string   `json:"hostname"`
+			Status   string   `json:"status"`
+			IPv4     *string  `json:"ipv4"`
+			IPv6     *string  `json:"ipv6"`
+			Specs    *VMSpecs `json:"specs"`
 		} `json:"vm"`
 		Action struct {
 			ID int `json:"id"`
 		} `json:"action"`
+		Invoice *VMInvoice `json:"invoice"`
 	} `json:"data"`
 }
 
+type VMSpecs struct {
+	DiskGB      int64   `json:"disk_gb"`
+	ExtraDiskGB int64   `json:"extra_disk_gb"`
+	DiskResize  *string `json:"disk_resize"`
+}
+
+type VMInvoice struct {
+	ID       int64  `json:"id"`
+	Total    string `json:"total"`
+	Currency string `json:"currency"`
+	URL      string `json:"url"`
+}
+
 type VM struct {
-	ID       int     `json:"id"`
-	Hostname string  `json:"hostname"`
-	Status   string  `json:"status"`
-	Plan     string  `json:"plan"`
-	Region   string  `json:"region"`
-	Image    string  `json:"image"`
-	IPv4     *string `json:"ipv4"`
+	ID       int      `json:"id"`
+	Hostname string   `json:"hostname"`
+	Status   string   `json:"status"`
+	Plan     string   `json:"plan"`
+	Region   string   `json:"region"`
+	Image    string   `json:"image"`
+	IPv4     *string  `json:"ipv4"`
+	Specs    *VMSpecs `json:"specs"`
 	Billing  struct {
 		Mode string `json:"mode"`
 	} `json:"billing"`
@@ -124,17 +144,29 @@ type RegionsResponse struct {
 }
 
 type Plan struct {
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	VCPU        int      `json:"vcpu"`
-	MemoryMB    int      `json:"memory_mb"`
-	DiskGB      int      `json:"disk_gb"`
-	TrafficTB   *float64 `json:"traffic_tb"`
-	PortMbps    int      `json:"port_mbps"`
-	Regions     []string `json:"regions"`
-	Status      string   `json:"status"`
-	Prices      []Price  `json:"prices"`
+	Slug        string            `json:"slug"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	VCPU        int               `json:"vcpu"`
+	MemoryMB    int               `json:"memory_mb"`
+	DiskGB      int               `json:"disk_gb"`
+	TrafficTB   *float64          `json:"traffic_tb"`
+	PortMbps    int               `json:"port_mbps"`
+	Regions     []string          `json:"regions"`
+	Status      string            `json:"status"`
+	Prices      []Price           `json:"prices"`
+	ExtraDisk   []ExtraDiskOption `json:"extra_disk"`
+}
+
+type ExtraDiskOption struct {
+	GB     int              `json:"gb"`
+	Prices []ExtraDiskPrice `json:"prices"`
+}
+
+type ExtraDiskPrice struct {
+	Currency string  `json:"currency"`
+	Monthly  string  `json:"monthly"`
+	Annual   *string `json:"annual"`
 }
 
 type Price struct {
@@ -212,14 +244,7 @@ func (c *Client) CreateVPC(ctx context.Context, req CreateVPCRequest) (*VPCRespo
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/vpcs", bytes.NewBuffer(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodPost, "/vpcs", body, map[string]string{"Content-Type": "application/json"})
 	if err != nil {
 		return nil, err
 	}
@@ -236,14 +261,7 @@ func (c *Client) CreateVPC(ctx context.Context, req CreateVPCRequest) (*VPCRespo
 }
 
 func (c *Client) GetVPC(ctx context.Context, vpcID int64) (*VPCResponse, error) {
-	path := fmt.Sprintf("%s/vpcs/%d", c.BaseURL, vpcID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/vpcs/%d", vpcID), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -263,13 +281,7 @@ func (c *Client) GetVPC(ctx context.Context, vpcID int64) (*VPCResponse, error) 
 }
 
 func (c *Client) DeleteVPC(ctx context.Context, vpcID int64) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("%s/vpcs/%d", c.BaseURL, vpcID), nil)
-	if err != nil {
-		return err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodDelete, fmt.Sprintf("/vpcs/%d", vpcID), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -281,13 +293,7 @@ func (c *Client) DeleteVPC(ctx context.Context, vpcID int64) error {
 }
 
 func (c *Client) get(ctx context.Context, path string, target any) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
-	if err != nil {
-		return err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -304,16 +310,10 @@ func (c *Client) get(ctx context.Context, path string, target any) error {
 
 func (c *Client) CreateVM(ctx context.Context, req CreateVmRequest, idempotencyKey string) (*CreateVmResponse, error) {
 	body, _ := json.Marshal(req)
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL+"/vms", bytes.NewBuffer(body))
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-	httpReq.Header.Set("Idempotency-Key", idempotencyKey)
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodPost, "/vms", body, map[string]string{
+		"Content-Type":    "application/json",
+		"Idempotency-Key": idempotencyKey,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -332,13 +332,7 @@ func (c *Client) CreateVM(ctx context.Context, req CreateVmRequest, idempotencyK
 }
 
 func (c *Client) GetVM(ctx context.Context, vmID int64) (*VMResponse, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/vms/%d", c.BaseURL, vmID), nil)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/vms/%d", vmID), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -365,14 +359,7 @@ func (c *Client) UpdateVM(ctx context.Context, vmID int64, hostname string) (*VM
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, fmt.Sprintf("%s/vms/%d", c.BaseURL, vmID), bytes.NewBuffer(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTPClient.Do(httpReq)
+	res, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/vms/%d", vmID), body, map[string]string{"Content-Type": "application/json"})
 	if err != nil {
 		return nil, err
 	}
@@ -399,10 +386,7 @@ func (c *Client) WaitForAction(ctx context.Context, actionID int) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			httpReq, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/actions/%d", c.BaseURL, actionID), nil)
-			httpReq.Header.Set("Authorization", "Bearer "+c.bearerToken())
-
-			res, err := c.HTTPClient.Do(httpReq)
+			res, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/actions/%d", actionID), nil, nil)
 			if err != nil {
 				return err
 			}

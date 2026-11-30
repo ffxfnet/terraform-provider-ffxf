@@ -1,6 +1,8 @@
 resource "ffxf_load_balancer" "web" {
-  name = "website"
-  vpc  = ffxf_vpc.production.id
+  name         = "website"
+  vpc          = ffxf_vpc.production.id
+  billing_mode = "monthly"
+  # coupon = "PROMO"
 }
 
 resource "ffxf_load_balancer_pool" "frontend" {

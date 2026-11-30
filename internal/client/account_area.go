@@ -291,7 +291,7 @@ func (c *Client) AccountAreaListSSHKeys(ctx context.Context) (*AccountAreaSSHKey
 }
 func (c *Client) AccountAreaCreateSSHKey(ctx context.Context, name, publicKey string) (*AccountAreaSSHKeyResponse, error) {
 	var result AccountAreaSSHKeyResponse
-	err := c.networkRequest(ctx, http.MethodPost, "/ssh-keys", map[string]string{"name": name, "public_key": publicKey}, &result, http.StatusCreated)
+	err := c.networkRequest(ctx, http.MethodPost, "/ssh-keys", map[string]string{"name": name, "public_key": publicKey}, &result, http.StatusOK, http.StatusCreated)
 	return &result, err
 }
 func (c *Client) AccountAreaDeleteSSHKey(ctx context.Context, id int64) error {

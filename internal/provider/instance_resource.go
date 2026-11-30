@@ -3,10 +3,12 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -35,6 +37,11 @@ type InstanceResourceModel struct {
 	Image             types.String `tfsdk:"image"`
 	Billing           types.String `tfsdk:"billing"`
 	IPv4              types.String `tfsdk:"ipv4"`
+	VPC               types.Int64  `tfsdk:"vpc"`
+	VPCIP             types.String `tfsdk:"vpc_ip"`
+	ExtraDiskGB       types.Int64  `tfsdk:"extra_disk_gb"`
+	DiskGB            types.Int64  `tfsdk:"disk_gb"`
+	DiskResize        types.String `tfsdk:"disk_resize"`
 	VMAreaSSHKeys     []string     `tfsdk:"ssh_keys"`
 	VMAreaDestroyWhen types.String `tfsdk:"destroy_when"`
 }
@@ -48,8 +55,9 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 		Description: "Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, image, or billing mode replaces the machine; changing the hostname updates it in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
-				Computed:    true,
-				Description: "Numeric ID assigned to the virtual machine by FFXF Cloud.",
+				Computed:      true,
+				Description:   "Numeric ID assigned to the virtual machine by FFXF Cloud.",
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"hostname": schema.StringAttribute{
 				Required:    true,
@@ -76,9 +84,23 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"ipv4": schema.StringAttribute{
-				Computed:    true,
-				Description: "Public IPv4 address assigned to the machine, when available.",
+				Computed:      true,
+				Description:   "Public IPv4 address assigned to the machine, when available.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
+			"vpc": schema.Int64Attribute{
+				Optional: true, Description: "Private network ID to attach at creation. This creation-only setting is not refreshed for network drift; do not manage the same attachment with ffxf_vpc_member.",
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()},
+			},
+			"vpc_ip": schema.StringAttribute{
+				Optional: true, Description: "Private IPv4 address to request at creation; requires vpc. This creation-only setting is not refreshed for network drift. Changing it replaces the machine.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
+			"extra_disk_gb": schema.Int64Attribute{
+				Optional: true, Description: "Total extra system disk in GB above the plan, selected from the plan's extra_disk options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes.",
+			},
+			"disk_gb":     schema.Int64Attribute{Computed: true, Description: "System disk size in GB, including the extra disk."},
+			"disk_resize": schema.StringAttribute{Computed: true, Description: "Disk growth status: resizing, restart_to_use, or null. Linux needs a restart; on Windows extend the volume."},
 			"ssh_keys": schema.SetAttribute{
 				Optional: true, ElementType: types.StringType,
 				Description:   "Account SSH key fingerprints or IDs to install when provisioning. Changing this value replaces the machine.",
@@ -86,7 +108,7 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 			},
 			"destroy_when": schema.StringAttribute{
 				Optional: true, Computed: true, Default: stringdefault.StaticString("now"),
-				Description: "When to terminate the machine: now (default) or period_end.",
+				Description: "When to terminate the machine: now (default) or period_end. Immediate cancellation of a prepaid period may return unused time as account credit.",
 				Validators:  []validator.String{VMAreaStringOneOfValidator{Values: []string{"now", "period_end"}}},
 			},
 		},
@@ -106,6 +128,18 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if !plan.VPCIP.IsNull() && (plan.VPC.IsNull() || plan.VPC.ValueInt64() <= 0) {
+		resp.Diagnostics.AddError("Invalid private network", "vpc_ip requires a positive vpc ID.")
+		return
+	}
+	if !plan.VPC.IsNull() && plan.VPC.ValueInt64() <= 0 {
+		resp.Diagnostics.AddError("Invalid private network", "vpc must be a positive ID.")
+		return
+	}
+	if !plan.ExtraDiskGB.IsNull() && plan.ExtraDiskGB.ValueInt64() < 0 {
+		resp.Diagnostics.AddError("Invalid extra disk size", "extra_disk_gb cannot be negative.")
+		return
+	}
 
 	billingMode := "hourly"
 	if !plan.Billing.IsNull() {
@@ -114,32 +148,51 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 
 	// 1. Appel HTTP de création
 	idempotencyKey := uuid.New().String()
-	res, err := r.client.CreateVM(ctx, client.CreateVmRequest{
+	input := client.CreateVmRequest{
 		Plan:     plan.Plan.ValueString(),
 		Region:   plan.Region.ValueString(),
 		Image:    plan.Image.ValueString(),
 		Hostname: plan.Hostname.ValueString(),
 		Billing:  billingMode,
 		SSHKeys:  plan.VMAreaSSHKeys,
-	}, idempotencyKey)
+	}
+	if !plan.VPC.IsNull() {
+		vpc := plan.VPC.ValueInt64()
+		input.VPC = &vpc
+	}
+	if !plan.VPCIP.IsNull() {
+		ip := plan.VPCIP.ValueString()
+		input.VPCIP = &ip
+	}
+	if !plan.ExtraDiskGB.IsNull() {
+		disk := plan.ExtraDiskGB.ValueInt64()
+		input.ExtraDiskGB = &disk
+	}
+	res, err := r.client.CreateVM(ctx, input, idempotencyKey)
 
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating FFXF VM", err.Error())
 		return
 	}
 
-	// 2. Polling de l'action de déploiement
+	plan.ID = types.Int64Value(int64(res.Data.VM.ID))
+	plan.IPv4 = nullableString(res.Data.VM.IPv4)
+	setInstanceDiskComputed(&plan, res.Data.VM.Specs)
+	if res.Data.Invoice != nil {
+		resp.Diagnostics.AddWarning("FFXF VM awaiting payment", fmt.Sprintf("The machine will not be provisioned until invoice %d is paid: %s", res.Data.Invoice.ID, res.Data.Invoice.URL))
+	}
+
 	if res.Data.Action.ID != 0 {
 		err = r.client.WaitForAction(ctx, res.Data.Action.ID)
 		if err != nil {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 			resp.Diagnostics.AddError("Error deploying VM", err.Error())
 			return
 		}
+		if vm, err := r.client.GetVM(ctx, plan.ID.ValueInt64()); err == nil {
+			setInstanceModelFromVM(&plan, vm.Data)
+		}
 	}
-
-	// 3. Mise à jour du state OpenTofu
-	plan.ID = types.Int64Value(int64(res.Data.VM.ID))
-	plan.IPv4 = types.StringValue(res.Data.VM.IPv4)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -174,13 +227,50 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	vm, err := r.client.UpdateVM(ctx, state.ID.ValueInt64(), plan.Hostname.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Error updating FFXF VM", err.Error())
-		return
+	if !plan.ExtraDiskGB.IsNull() && !plan.ExtraDiskGB.IsUnknown() {
+		target := plan.ExtraDiskGB.ValueInt64()
+		current := state.ExtraDiskGB.ValueInt64()
+		if state.ExtraDiskGB.IsNull() || state.ExtraDiskGB.IsUnknown() {
+			vm, err := r.client.GetVM(ctx, state.ID.ValueInt64())
+			if err != nil {
+				resp.Diagnostics.AddError("Error reading FFXF VM disk", err.Error())
+				return
+			}
+			if vm.Data.Specs == nil {
+				resp.Diagnostics.AddError("Missing FFXF VM disk information", "The API did not return disk specifications; refusing to guess the current size.")
+				return
+			}
+			current = vm.Data.Specs.ExtraDiskGB
+		}
+		if target < current || target < 0 {
+			resp.Diagnostics.AddError("Cannot shrink FFXF VM disk", fmt.Sprintf("The requested extra disk size (%d GB) is smaller than the current size (%d GB).", target, current))
+			return
+		}
+		if target > current {
+			result, err := r.client.GrowVMDisk(ctx, state.ID.ValueInt64(), target, uuid.NewString())
+			if err != nil {
+				resp.Diagnostics.AddError("Error growing FFXF VM disk", err.Error())
+				return
+			}
+			if result.Data.Invoice != nil {
+				resp.Diagnostics.AddError("FFXF VM disk growth awaiting payment", fmt.Sprintf("Pay invoice %d at %s before applying again. The disk has not yet been grown.", result.Data.Invoice.ID, result.Data.Invoice.URL))
+				return
+			}
+			state.ExtraDiskGB = plan.ExtraDiskGB
+			setInstanceDiskComputed(&state, result.Data.VM.Specs)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		}
 	}
-
-	setInstanceModelFromVM(&state, vm.Data)
+	if !plan.Hostname.Equal(state.Hostname) {
+		vm, err := r.client.UpdateVM(ctx, state.ID.ValueInt64(), plan.Hostname.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error updating FFXF VM", err.Error())
+			return
+		}
+		setInstanceModelFromVM(&state, vm.Data)
+	}
+	state.ExtraDiskGB = plan.ExtraDiskGB
+	state.VMAreaDestroyWhen = plan.VMAreaDestroyWhen
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -198,6 +288,20 @@ func setInstanceModelFromVM(state *InstanceResourceModel, vm client.VM) {
 	if !state.Billing.IsNull() && vm.Billing.Mode != "" {
 		state.Billing = types.StringValue(vm.Billing.Mode)
 	}
+	setInstanceDiskComputed(state, vm.Specs)
+	if !state.ExtraDiskGB.IsNull() && vm.Specs != nil {
+		state.ExtraDiskGB = types.Int64Value(vm.Specs.ExtraDiskGB)
+	}
+}
+
+func setInstanceDiskComputed(state *InstanceResourceModel, specs *client.VMSpecs) {
+	if specs == nil {
+		state.DiskGB = types.Int64Null()
+		state.DiskResize = types.StringNull()
+		return
+	}
+	state.DiskGB = types.Int64Value(specs.DiskGB)
+	state.DiskResize = nullableString(specs.DiskResize)
 }
 
 func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

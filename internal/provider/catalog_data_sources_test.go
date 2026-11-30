@@ -66,6 +66,91 @@ func TestCatalogDataSourcesReadCatalogValues(t *testing.T) {
 	}
 }
 
+func TestPlanDataSourcesExtraDisk(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+	}{
+		{"values", `"extra_disk":[{"gb":10,"prices":[{"currency":"CAD","monthly":"2.00","annual":"20.00"},{"currency":"USD","monthly":"1.50","annual":null}]},{"gb":20,"prices":[]},{"gb":30,"prices":null}]`},
+		{"empty", `"extra_disk":[]`},
+		{"null", `"extra_disk":null`},
+		{"missing", `"other":true`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				plan := `{"slug":"nano","regions":[],"prices":[],` + tc.field + `}`
+				switch r.URL.Path {
+				case "/plans/nano":
+					_, _ = w.Write([]byte(`{"data":` + plan + `}`))
+				case "/plans":
+					_, _ = w.Write([]byte(`{"data":[` + plan + `]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			api := testAPIClient(server)
+
+			var single PlanDataSourceModel
+			readCatalogDataSource(t, &PlanDataSource{client: api}, "nano", &single)
+			checkExtraDisk(t, single.ExtraDisk, tc.name == "values")
+
+			ctx := context.Background()
+			list := &AccountAreaPlansDataSource{client: api}
+			var schemaResponse datasource.SchemaResponse
+			list.Schema(ctx, datasource.SchemaRequest{}, &schemaResponse)
+			resp := datasource.ReadResponse{State: tfsdk.State{Schema: schemaResponse.Schema}}
+			list.Read(ctx, datasource.ReadRequest{Config: accountAreaTestConfig(t, schemaResponse.Schema, nil)}, &resp)
+			var state AccountAreaPlansModel
+			resp.Diagnostics.Append(resp.State.Get(ctx, &state)...)
+			if resp.Diagnostics.HasError() || len(state.Plans.Elements()) != 1 {
+				t.Fatalf("plans state: %#v; %v", state, resp.Diagnostics)
+			}
+			extra := state.Plans.Elements()[0].(types.Object).Attributes()["extra_disk"].(types.List)
+			checkExtraDisk(t, extra, tc.name == "values")
+		})
+	}
+}
+
+func checkExtraDisk(t *testing.T, extra types.List, populated bool) {
+	t.Helper()
+	if extra.IsNull() || extra.IsUnknown() {
+		t.Fatalf("extra_disk should be a known list: %v", extra)
+	}
+	if !populated {
+		if len(extra.Elements()) != 0 {
+			t.Fatalf("extra_disk should be empty: %v", extra)
+		}
+		return
+	}
+	if len(extra.Elements()) != 3 {
+		t.Fatalf("extra_disk: %v", extra)
+	}
+	first := extra.Elements()[0].(types.Object).Attributes()
+	prices := first["prices"].(types.List)
+	if first["gb"].(types.Int64).ValueInt64() != 10 || len(prices.Elements()) != 2 {
+		t.Fatalf("first option: %v", first)
+	}
+	cad := prices.Elements()[0].(types.Object).Attributes()
+	usd := prices.Elements()[1].(types.Object).Attributes()
+	if !cad["currency"].(types.String).Equal(types.StringValue("CAD")) ||
+		!cad["monthly"].(types.String).Equal(types.StringValue("2.00")) ||
+		!cad["annual"].(types.String).Equal(types.StringValue("20.00")) ||
+		!usd["currency"].(types.String).Equal(types.StringValue("USD")) ||
+		!usd["monthly"].(types.String).Equal(types.StringValue("1.50")) ||
+		!usd["annual"].(types.String).IsNull() {
+		t.Fatalf("prices: %v", prices)
+	}
+	for i, gb := range []int64{20, 30} {
+		option := extra.Elements()[i+1].(types.Object).Attributes()
+		p := option["prices"].(types.List)
+		if option["gb"].(types.Int64).ValueInt64() != gb || p.IsNull() || p.IsUnknown() || len(p.Elements()) != 0 {
+			t.Errorf("option %d: %v", gb, option)
+		}
+	}
+}
+
 func TestCatalogDataSourcesReportReadErrors(t *testing.T) {
 	tests := []struct {
 		name       string

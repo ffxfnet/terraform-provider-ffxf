@@ -39,6 +39,9 @@ data "ffxf_vms" "all" {
 Read-Only:
 
 - `billing_mode` (String) Hourly or monthly billing mode.
+- `disk_gb` (Number) System disk size in GB, including the extra disk.
+- `disk_resize` (String) Disk growth status: `resizing`, `restart_to_use`, or null.
+- `extra_disk_gb` (Number) Extra system disk in GB above the plan.
 - `hostname` (String) VM hostname.
 - `id` (Number) Stable numeric VM ID.
 - `image` (String) Installed image slug.

@@ -28,7 +28,21 @@ check "catalog_not_empty" {
 }
 
 data "ffxf_plan" "first" {
-  slug = data.ffxf_plans.all.plans[0].slug
+  slug = local.catalog_plan.slug
+
+  lifecycle {
+    postcondition {
+      condition     = jsonencode(self.extra_disk) == jsonencode(local.catalog_plan.extra_disk)
+      error_message = "The plan and plans data sources disagree on extra disk sizes or prices."
+    }
+  }
+}
+
+locals {
+  catalog_plan = try(
+    [for plan in data.ffxf_plans.all.plans : plan if length(plan.extra_disk) > 0][0],
+    data.ffxf_plans.all.plans[0],
+  )
 }
 
 data "ffxf_vms" "all" {}
@@ -51,7 +65,7 @@ data "ffxf_oidc_providers" "all" {}
 
 check "lookups_consistent" {
   assert {
-    condition     = data.ffxf_plan.first.slug == data.ffxf_plans.all.plans[0].slug
+    condition     = data.ffxf_plan.first.slug == local.catalog_plan.slug
     error_message = "Looking a plan up by slug returned a different plan."
   }
 }

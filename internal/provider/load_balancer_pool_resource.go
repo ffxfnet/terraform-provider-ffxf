@@ -59,9 +59,9 @@ func (r *LoadBalancerPoolResource) Schema(ctx context.Context, req resource.Sche
 			"load_balancer_id": schema.Int64Attribute{Required: true, PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()}},
 			"name":             schema.StringAttribute{Required: true},
 			"protocol":         schema.StringAttribute{Optional: true, Computed: true, Description: "http or tcp."},
-			"algorithm":        schema.StringAttribute{Optional: true, Computed: true, Description: "roundrobin or leastconn."},
-			"health_type":      schema.StringAttribute{Optional: true, Computed: true, Description: "tcp or http health checks."},
-			"health_path":      schema.StringAttribute{Optional: true, Computed: true},
+			"algorithm":        schema.StringAttribute{Optional: true, Computed: true, Description: "roundrobin, leastconn, or source (client IP persistence)."},
+			"health_type":      schema.StringAttribute{Optional: true, Computed: true, Description: "tcp, http, or https health checks. HTTPS requires a TCP pool and does not verify the target certificate."},
+			"health_path":      schema.StringAttribute{Optional: true, Computed: true, Description: "Path for HTTP or HTTPS health checks."},
 			"health_interval":  schema.Int64Attribute{Optional: true, Computed: true, Description: "Health-check interval, 2 to 60 seconds."},
 			"send_proxy":       schema.BoolAttribute{Optional: true, Computed: true, Description: "Send PROXY protocol v2 to targets (TCP pools only)."},
 			"targets": schema.ListNestedAttribute{

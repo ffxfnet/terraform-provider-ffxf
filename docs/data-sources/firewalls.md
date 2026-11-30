@@ -40,3 +40,19 @@ Read-Only:
 - `created_at` (String)
 - `id` (Number)
 - `name` (String)
+- `private_network` (Boolean) Whether inbound traffic on private network cards is filtered.
+- `rules` (Attributes List) Ordered firewall rules; the first matching enabled rule decides. (see [below for nested schema](#nestedatt--firewalls--rules))
+
+<a id="nestedatt--firewalls--rules"></a>
+### Nested Schema for `firewalls.rules`
+
+Read-Only:
+
+- `action` (String)
+- `description` (String)
+- `destinations` (List of String)
+- `direction` (String)
+- `enabled` (Boolean)
+- `ports` (String)
+- `protocol` (String)
+- `sources` (List of String)

@@ -22,9 +22,11 @@ type FirewallsDataSourceModel struct {
 }
 
 type FirewallInventoryModel struct {
-	ID        types.Int64  `tfsdk:"id"`
-	Name      types.String `tfsdk:"name"`
-	CreatedAt types.String `tfsdk:"created_at"`
+	ID             types.Int64  `tfsdk:"id"`
+	Name           types.String `tfsdk:"name"`
+	PrivateNetwork types.Bool   `tfsdk:"private_network"`
+	Rules          types.List   `tfsdk:"rules"`
+	CreatedAt      types.String `tfsdk:"created_at"`
 }
 
 type LoadBalancersDataSourceModel struct {
@@ -57,6 +59,13 @@ func (d *FirewallsDataSource) Schema(ctx context.Context, req datasource.SchemaR
 			"quota": schema.Int64Attribute{Computed: true},
 			"firewalls": schema.ListNestedAttribute{Computed: true, NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"id": schema.Int64Attribute{Computed: true}, "name": schema.StringAttribute{Computed: true}, "created_at": schema.StringAttribute{Computed: true},
+				"private_network": schema.BoolAttribute{Computed: true, Description: "Whether inbound traffic on private network cards is filtered."},
+				"rules": schema.ListNestedAttribute{Computed: true, Description: "Ordered firewall rules; the first matching enabled rule decides.", NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"direction": schema.StringAttribute{Computed: true}, "action": schema.StringAttribute{Computed: true}, "enabled": schema.BoolAttribute{Computed: true},
+					"protocol": schema.StringAttribute{Computed: true}, "ports": schema.StringAttribute{Computed: true},
+					"sources": schema.ListAttribute{Computed: true, ElementType: types.StringType}, "destinations": schema.ListAttribute{Computed: true, ElementType: types.StringType},
+					"description": schema.StringAttribute{Computed: true},
+				}}},
 			}}},
 		},
 	}
@@ -77,9 +86,11 @@ func (d *FirewallsDataSource) Read(ctx context.Context, req datasource.ReadReque
 	data := FirewallsDataSourceModel{Quota: types.Int64Value(int64(result.Quota))}
 	firewalls := make([]FirewallInventoryModel, 0, len(result.Data))
 	for _, firewall := range result.Data {
-		firewalls = append(firewalls, FirewallInventoryModel{ID: types.Int64Value(firewall.ID), Name: types.StringValue(firewall.Name), CreatedAt: types.StringValue(firewall.CreatedAt)})
+		var model FirewallResourceModel
+		setFirewallModel(ctx, &model, firewall, &resp.Diagnostics)
+		firewalls = append(firewalls, FirewallInventoryModel{ID: model.ID, Name: model.Name, PrivateNetwork: model.PrivateNetwork, Rules: model.Rules, CreatedAt: model.CreatedAt})
 	}
-	attrTypes := map[string]attr.Type{"id": types.Int64Type, "name": types.StringType, "created_at": types.StringType}
+	attrTypes := map[string]attr.Type{"id": types.Int64Type, "name": types.StringType, "private_network": types.BoolType, "rules": types.ListType{ElemType: firewallRuleObjectType()}, "created_at": types.StringType}
 	list, diags := types.ListValueFrom(ctx, types.ObjectType{AttrTypes: attrTypes}, firewalls)
 	resp.Diagnostics.Append(diags...)
 	data.Firewalls = list

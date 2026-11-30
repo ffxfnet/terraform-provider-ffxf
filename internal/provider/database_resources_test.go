@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -685,6 +686,113 @@ func TestDatabaseResponseMappingReportsMalformedNestedJSON(t *testing.T) {
 	}
 }
 
+func TestDatabaseBillingPendingAndPayment(t *testing.T) {
+	for _, tc := range []struct {
+		name, billing, want string
+	}{
+		{"hourly", `{"mode":"hourly","pending_invoice":null}`, "hourly"},
+		{"pending", `{"mode":"hourly","pending_invoice":{"id":4,"mode":"monthly","url":"https://panel/invoice/4"}}`, "monthly"},
+		{"paid", `{"mode":"yearly","rate":null,"price":"73.00","renews_at":"2027-01-01T00:00:00Z","pending_invoice":null}`, "yearly"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := databaseResourceModel{}
+			var diags diag.Diagnostics
+			databaseSetResourceModel(context.Background(), &model, client.Database{Billing: json.RawMessage(tc.billing), DatabaseJSON: json.RawMessage(`{"billing":` + tc.billing + `}`)}, &diags)
+			if diags.HasError() || model.Billing.ValueString() != tc.want || model.DatabaseJSON.IsNull() {
+				t.Fatalf("model=%#v diagnostics=%v", model, diags)
+			}
+		})
+	}
+}
+
+func TestDatabaseCreatePreservesRequestedBillingWhenOrderFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"data":{"id":33,"name":"orders","status":"active","engine":"mysql","version":"8.4","vpc":8,"size_gb":4,"billing":{"mode":"hourly","pending_invoice":null}}}`))
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	r := &databaseResource{client: testAPIClient(server)}
+	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringValue("mysql"), Version: types.StringValue("8.4"), SizeGB: types.Int64Value(4), Billing: types.StringValue("monthly")})
+	response := resource.CreateResponse{State: newDatabaseState(t, databaseResourceModel{})}
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, &response)
+	var model databaseResourceModel
+	response.Diagnostics.Append(response.State.Get(ctx, &model)...)
+	if response.Diagnostics.HasError() || len(response.Diagnostics) == 0 || model.ID.ValueInt64() != 33 || model.Billing.ValueString() != "monthly" {
+		t.Fatalf("state=%#v diagnostics=%v", model, response.Diagnostics)
+	}
+}
+
+func TestDatabaseCreateAndRefreshPendingInvoice(t *testing.T) {
+	billing := `{"mode":"hourly","rate":"0.02","pending_invoice":{"id":4,"mode":"monthly","url":"https://panel/invoice/4"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":33,"name":"orders","status":"active","engine":"mysql","version":"8.4","vpc":8,"size_gb":4,"billing":` + billing + `}}`))
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	r := &databaseResource{client: testAPIClient(server)}
+	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringValue("mysql"), Version: types.StringValue("8.4"), SizeGB: types.Int64Value(4), Billing: types.StringValue("monthly")})
+	create := resource.CreateResponse{State: newDatabaseState(t, databaseResourceModel{})}
+	r.Create(ctx, resource.CreateRequest{Plan: plan}, &create)
+	if len(create.Diagnostics) != 0 {
+		t.Fatal(create.Diagnostics)
+	}
+	for _, responseBilling := range []string{billing, `{"mode":"monthly","price":"14.60","pending_invoice":null}`} {
+		billing = responseBilling
+		read := resource.ReadResponse{State: create.State}
+		r.Read(ctx, resource.ReadRequest{State: create.State}, &read)
+		var model databaseResourceModel
+		read.Diagnostics.Append(read.State.Get(ctx, &model)...)
+		if read.Diagnostics.HasError() || model.Billing.ValueString() != "monthly" {
+			t.Fatalf("state=%#v diagnostics=%v", model, read.Diagnostics)
+		}
+		create.State = read.State
+	}
+}
+
+func TestDatabaseRejectsBillingAndCouponChangesWithoutMutation(t *testing.T) {
+	for _, field := range []string{"billing", "coupon"} {
+		t.Run(field, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer server.Close()
+			ctx := context.Background()
+			r := &databaseResource{client: testAPIClient(server)}
+			var schemaResponse resource.SchemaResponse
+			r.Schema(ctx, resource.SchemaRequest{}, &schemaResponse)
+			for _, name := range []string{"billing", "coupon"} {
+				attribute := schemaResponse.Schema.Attributes[name].(schema.StringAttribute)
+				if len(attribute.PlanModifiers) != 0 {
+					t.Fatalf("%s must not cause replacement", name)
+				}
+			}
+			stateModel := databaseResourceModel{ID: types.Int64Value(33), Name: types.StringValue("orders"), VPC: types.Int64Value(8), Billing: types.StringValue("hourly"), Coupon: types.StringNull()}
+			planModel := stateModel
+			planModel.Name = types.StringValue("renamed")
+			if field == "billing" {
+				planModel.Billing = types.StringValue("monthly")
+			} else {
+				planModel.Coupon = types.StringValue("PROMO")
+			}
+			state, plan := newDatabaseState(t, stateModel), newDatabasePlan(t, planModel)
+			resp := resource.UpdateResponse{State: state}
+			r.Update(ctx, resource.UpdateRequest{State: state, Plan: plan}, &resp)
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("expected unsupported change diagnostic")
+			}
+			var got databaseResourceModel
+			if diags := resp.State.Get(ctx, &got); diags.HasError() || got.ID.ValueInt64() != 33 || got.Name.ValueString() != "orders" {
+				t.Fatalf("state=%#v diagnostics=%v", got, diags)
+			}
+		})
+	}
+}
+
 func TestDatabaseValidatorsRejectBadRestoreAndNumericValues(t *testing.T) {
 	var response resource.SchemaResponse
 	r := &databaseResource{}
@@ -740,7 +848,7 @@ func TestDatabaseResourceOptionalCreateReadAndDelete(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode body: %v", err)
 			}
-			if body["engine"] != "mysql" || body["version"] != "8.4" || body["size_gb"] != float64(4) || body["billing"] != "monthly" {
+			if body["engine"] != "mysql" || body["version"] != "8.4" || body["size_gb"] != float64(4) || body["billing"] != "monthly" || body["coupon"] != "PROMO" {
 				t.Errorf("create body = %#v", body)
 			}
 			w.WriteHeader(http.StatusAccepted)
@@ -764,7 +872,7 @@ func TestDatabaseResourceOptionalCreateReadAndDelete(t *testing.T) {
 	}))
 	defer server.Close()
 	r := &databaseResource{client: testAPIClient(server)}
-	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringValue("mysql"), Version: types.StringValue("8.4"), SizeGB: types.Int64Value(4), Billing: types.StringValue("monthly")})
+	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringValue("mysql"), Version: types.StringValue("8.4"), SizeGB: types.Int64Value(4), Billing: types.StringValue("monthly"), Coupon: types.StringValue("PROMO")})
 	create := resource.CreateResponse{State: newDatabaseState(t, databaseResourceModel{})}
 	r.Create(context.Background(), resource.CreateRequest{Plan: plan}, &create)
 	if create.Diagnostics.HasError() {
@@ -825,14 +933,14 @@ func TestDatabaseResourceCreateKeepsStateWhenReadinessFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"data":{"id":12,"name":"orders","status":"pending","engine":"postgresql","version":"18","vpc":8}}`))
+			_, _ = w.Write([]byte(`{"data":{"id":12,"name":"orders","status":"pending","engine":"postgresql","version":"18","vpc":8,"billing":{"mode":"hourly","pending_invoice":{"id":4,"mode":"monthly","url":"https://panel/invoice/4"}}}}`))
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
 	resourceImpl := &databaseResource{client: testAPIClient(server)}
-	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringNull(), Version: types.StringNull(), SizeGB: types.Int64Null(), Billing: types.StringNull(), MaintenanceDay: types.Int64Null(), MaintenanceHour: types.Int64Null(), DiskCapGB: types.Int64Null(), EvictionPolicy: types.StringNull()})
+	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringNull(), Version: types.StringNull(), SizeGB: types.Int64Null(), Billing: types.StringValue("monthly"), MaintenanceDay: types.Int64Null(), MaintenanceHour: types.Int64Null(), DiskCapGB: types.Int64Null(), EvictionPolicy: types.StringNull()})
 	response := resource.CreateResponse{State: newDatabaseState(t, databaseResourceModel{})}
 	resourceImpl.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
 	if !response.Diagnostics.HasError() {
@@ -840,7 +948,7 @@ func TestDatabaseResourceCreateKeepsStateWhenReadinessFails(t *testing.T) {
 	}
 	var got databaseResourceModel
 	_ = response.State.Get(context.Background(), &got)
-	if got.ID.ValueInt64() != 12 {
+	if got.ID.ValueInt64() != 12 || got.Billing.ValueString() != "monthly" || got.DatabaseJSON.IsNull() {
 		t.Fatalf("created database must stay in state so it can be destroyed, got %#v", got)
 	}
 }

@@ -12,6 +12,7 @@ func vmAreaResources() []func() resource.Resource {
 		NewVMAreaRDNSResource,
 		NewVMAreaPowerStateResource,
 		NewVMAreaReinstallResource,
+		NewVMAreaEjectISOResource,
 		NewVMAreaBackupRestoreResource,
 	}
 }

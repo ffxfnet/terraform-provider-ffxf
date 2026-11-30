@@ -142,7 +142,7 @@ func TestProviderRegistersResourcesAndDataSources(t *testing.T) {
 		"ffxf_firewall_member": false, "ffxf_load_balancer": false,
 		"ffxf_load_balancer_pool": false, "ffxf_load_balancer_listener": false,
 		"ffxf_vm_ipv6_address": false, "ffxf_vm_rdns": false, "ffxf_vm_power_state": false,
-		"ffxf_vm_reinstall": false, "ffxf_vm_backup_restore": false,
+		"ffxf_vm_reinstall": false, "ffxf_vm_eject_iso": false, "ffxf_vm_backup_restore": false,
 		"ffxf_ssh_key": false, "ffxf_vpc_member": false, "ffxf_account_budget": false,
 		"ffxf_database": false, "ffxf_database_user": false, "ffxf_database_logical_database": false,
 		"ffxf_database_extension": false, "ffxf_database_public_access": false, "ffxf_database_backup": false,

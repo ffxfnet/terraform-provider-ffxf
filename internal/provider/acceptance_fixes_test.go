@@ -89,7 +89,7 @@ func TestFirewallModelKeepsOmittedAnywhereListsNull(t *testing.T) {
 		return list
 	}
 	ruleTypes := map[string]attr.Type{
-		"direction": types.StringType, "protocol": types.StringType, "ports": types.StringType,
+		"direction": types.StringType, "action": types.StringType, "enabled": types.BoolType, "protocol": types.StringType, "ports": types.StringType,
 		"sources": types.ListType{ElemType: types.StringType}, "destinations": types.ListType{ElemType: types.StringType}, "description": types.StringType,
 	}
 	priorRules := func(sources types.List) types.List {
