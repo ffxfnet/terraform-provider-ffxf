@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAPIErrorStructuredDetails(t *testing.T) {
@@ -40,5 +42,51 @@ func TestAPIErrorStructuredDetails(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+func TestTransientRetriesRateLimitAndOIDCUnavailable(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch attempts.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"rate_limited","message":"Too many requests."}}`))
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"oidc_provider_unavailable","message":"The OIDC provider could not be reached."}}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+
+	c := NewClient(server.URL, "token")
+	c.RetryDelay = time.Millisecond
+	if err := c.networkRequest(context.Background(), http.MethodDelete, "/firewalls/27/members/471", nil, nil, http.StatusNoContent); err != nil {
+		t.Fatalf("networkRequest() unexpected error: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+}
+
+func TestNonOIDC503DoesNotRetry(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"service_unavailable","message":"Maintenance"}}`))
+	}))
+	defer server.Close()
+
+	c := NewClient(server.URL, "token")
+	c.RetryDelay = time.Millisecond
+	err := c.networkRequest(context.Background(), http.MethodDelete, "/firewalls/27/members/471", nil, nil, http.StatusNoContent)
+	if err == nil {
+		t.Fatal("expected error on non-OIDC 503")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1", got)
 	}
 }

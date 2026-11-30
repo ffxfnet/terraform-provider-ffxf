@@ -262,12 +262,7 @@ func (c *Client) VMAreaDeleteVMWithAction(ctx context.Context, vmID int, hostnam
 	query := url.Values{}
 	query.Set("confirm", hostname)
 	query.Set("when", when)
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.BaseURL+"/vms/"+strconv.Itoa(vmID)+"?"+query.Encode(), nil)
-	if err != nil {
-		return 0, err
-	}
-	request.Header.Set("Authorization", "Bearer "+c.bearerToken())
-	response, err := c.HTTPClient.Do(request)
+	response, err := c.do(ctx, http.MethodDelete, "/vms/"+strconv.Itoa(vmID)+"?"+query.Encode(), nil, nil)
 	if err != nil {
 		return 0, err
 	}

@@ -187,6 +187,9 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 			resp.Diagnostics.AddError("Error deploying VM", err.Error())
 			return
 		}
+		if vm, err := r.client.GetVM(ctx, plan.ID.ValueInt64()); err == nil {
+			setInstanceModelFromVM(&plan, vm.Data)
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)

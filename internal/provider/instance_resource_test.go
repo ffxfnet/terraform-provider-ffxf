@@ -188,6 +188,48 @@ func TestInstanceCreateSetsStateWithoutAction(t *testing.T) {
 	}
 }
 
+func TestInstanceCreateRefreshesVMAfterActionCompletes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/vms":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"data":{"vm":{"id":42,"hostname":"web-01","status":"creating","ipv4":null,"specs":{"disk_gb":10,"extra_disk_gb":0,"disk_resize":null}},"action":{"id":99,"status":"pending"}}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/actions/99":
+			_, _ = w.Write([]byte(`{"data":{"id":99,"status":"completed"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/vms/42":
+			_, _ = w.Write([]byte(`{"data":{"id":42,"hostname":"web-01","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":"23.159.52.60","billing":{"mode":"hourly"},"specs":{"disk_gb":10,"extra_disk_gb":0,"disk_resize":null}}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	instance := &InstanceResource{client: testAPIClient(server)}
+	plan := newInstancePlan(t, InstanceResourceModel{
+		ID:       types.Int64Null(),
+		Hostname: types.StringValue("web-01"),
+		Plan:     types.StringValue("nano"),
+		Region:   types.StringValue("montreal"),
+		Image:    types.StringValue("debian-13"),
+		Billing:  types.StringValue("hourly"),
+		IPv4:     types.StringUnknown(),
+	})
+	response := resource.CreateResponse{State: newInstanceState(t, InstanceResourceModel{})}
+
+	instance.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Create() diagnostics = %v", response.Diagnostics)
+	}
+	var got InstanceResourceModel
+	response.Diagnostics.Append(response.State.Get(context.Background(), &got)...)
+	if response.Diagnostics.HasError() {
+		t.Fatalf("read created state: %v", response.Diagnostics)
+	}
+	if got.ID.ValueInt64() != 42 || got.IPv4.ValueString() != "23.159.52.60" {
+		t.Fatalf("Create() state = %#v, want VM 42 with refreshed IPv4 23.159.52.60", got)
+	}
+}
+
 func TestInstanceCreateReportsAPIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
