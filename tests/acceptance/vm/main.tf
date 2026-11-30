@@ -136,7 +136,7 @@ resource "ffxf_vm_eject_iso" "acceptance" {
 }
 
 data "ffxf_vm_network" "acceptance" {
-  vm_id = ffxf_instance.acceptance.id
+  vm_id = tonumber(ffxf_instance.acceptance.id)
 
   lifecycle {
     postcondition {
