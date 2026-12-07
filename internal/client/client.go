@@ -286,7 +286,7 @@ func (c *Client) DeleteVPC(ctx context.Context, vpcID int64) error {
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotFound {
+	if res.StatusCode != http.StatusAccepted && res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("API HTTP error %d during VPC deletion%s", res.StatusCode, apiErrorDetail(res))
 	}
 	return nil

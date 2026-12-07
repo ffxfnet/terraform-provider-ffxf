@@ -26,7 +26,9 @@ func TestNetworkOperations(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":4,"name":"edge","rules":[],"members":[],"created_at":"2026-10-06T12:00:00Z"}],"quota":10}`))
 		case "GET /firewalls/4", "PUT /firewalls/4":
 			_, _ = w.Write([]byte(firewallBody))
-		case "DELETE /firewalls/4", "DELETE /firewalls/4/members/6", "DELETE /load-balancers/8/pools/9", "DELETE /load-balancers/8/pools/9/targets/10", "DELETE /load-balancers/8/listeners/11":
+		case "DELETE /firewalls/4":
+			w.WriteHeader(http.StatusAccepted)
+		case "DELETE /firewalls/4/members/6", "DELETE /load-balancers/8/pools/9", "DELETE /load-balancers/8/pools/9/targets/10", "DELETE /load-balancers/8/listeners/11":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /firewalls/4/members":
 			w.WriteHeader(http.StatusCreated)
