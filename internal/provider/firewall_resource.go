@@ -56,12 +56,12 @@ func (r *FirewallResource) Schema(ctx context.Context, req resource.SchemaReques
 		Attributes: map[string]schema.Attribute{
 			"id":              schema.Int64Attribute{Computed: true, Description: "Firewall ID assigned by FFXF Cloud."},
 			"name":            schema.StringAttribute{Required: true, Description: "Firewall name, up to 64 characters."},
-			"private_network": schema.BoolAttribute{Optional: true, Computed: true, Description: "Also filter inbound traffic on private network cards (default false)."},
+			"private_network": schema.BoolAttribute{Optional: true, Computed: true, Description: "Also filter inbound traffic on private network cards (default false). Outbound traffic to private networks is never filtered."},
 			"created_at":      schema.StringAttribute{Computed: true},
 			"rules": schema.ListNestedAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic.",
+				Description: "Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic except traffic to private networks, which is never filtered. Outbound deny rules alone do not restrict traffic.",
 				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 					"direction":    schema.StringAttribute{Optional: true, Computed: true, Description: "in (default) or out."},
 					"action":       schema.StringAttribute{Optional: true, Computed: true, Description: "allow (default) or deny."},

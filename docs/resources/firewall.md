@@ -58,8 +58,8 @@ resource "ffxf_firewall_member" "web" {
 
 ### Optional
 
-- `private_network` (Boolean) Also filter inbound traffic on private network cards (default false).
-- `rules` (Attributes List) Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic. (see [below for nested schema](#nestedatt--rules))
+- `private_network` (Boolean) Also filter inbound traffic on private network cards (default false). Outbound traffic to private networks is never filtered.
+- `rules` (Attributes List) Complete ordered set of rules; the first matching enabled rule decides. Omitting sources or destinations allows any address. Enabled outbound allow rules restrict outbound traffic except traffic to private networks, which is never filtered. Outbound deny rules alone do not restrict traffic. (see [below for nested schema](#nestedatt--rules))
 
 ### Read-Only
 
