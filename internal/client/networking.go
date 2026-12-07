@@ -209,7 +209,7 @@ func (c *Client) UpdateFirewall(ctx context.Context, id int64, name string, rule
 }
 
 func (c *Client) DeleteFirewall(ctx context.Context, id int64) error {
-	return c.networkRequest(ctx, http.MethodDelete, networkIDPath("firewalls", id), nil, nil, http.StatusNoContent)
+	return c.networkRequest(ctx, http.MethodDelete, networkIDPath("firewalls", id), nil, nil, http.StatusAccepted, http.StatusNoContent)
 }
 
 func (c *Client) AttachFirewall(ctx context.Context, firewallID, vmID int64) (*FirewallMember, error) {

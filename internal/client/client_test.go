@@ -282,7 +282,7 @@ func TestGetVPCDecodesResponseAndNotFound(t *testing.T) {
 }
 
 func TestDeleteVPCHandlesDeletedAndMissing(t *testing.T) {
-	for _, statusCode := range []int{http.StatusNoContent, http.StatusNotFound} {
+	for _, statusCode := range []int{http.StatusAccepted, http.StatusNoContent, http.StatusNotFound} {
 		t.Run(http.StatusText(statusCode), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodDelete || r.URL.Path != "/vpcs/17" {
