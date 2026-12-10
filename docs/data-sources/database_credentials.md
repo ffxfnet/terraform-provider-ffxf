@@ -23,7 +23,7 @@ data "ffxf_database_credentials" "current" {
 
 ### Required
 
-- `database_id` (Number) ID of the database whose credentials to retrieve.
+- `database_id` (Number) ID of the database whose credentials to retrieve. Requires the `database.credential:read` action; resource wildcards such as `*:read` do not grant access to passwords.
 
 ### Read-Only
 

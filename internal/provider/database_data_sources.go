@@ -60,7 +60,7 @@ func (d *databaseDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 	case "_options":
 		attributes["options_json"] = schema.StringAttribute{Computed: true, Description: "Database engines, versions, extensions, sizes, and pricing options as JSON."}
 	case "_credentials":
-		databaseIDAttr(attributes, "ID of the database whose credentials to retrieve.")
+		databaseIDAttr(attributes, "ID of the database whose credentials to retrieve. Requires the database.credential:read action; resource wildcards such as *:read do not grant access to passwords.")
 		attributes["credentials_json"] = schema.StringAttribute{Computed: true, Sensitive: true, Description: "Credentials response as JSON, including passwords and connection URIs."}
 		attributes["users_json"] = schema.StringAttribute{Computed: true, Sensitive: true, Description: "Database users and their passwords as JSON."}
 		attributes["connection_uri"] = schema.StringAttribute{Computed: true, Sensitive: true, Description: "Private connection URI containing credentials."}
