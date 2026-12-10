@@ -48,7 +48,7 @@ resource "ffxf_instance" "example" {
 
 - `billing` (String) Billing mode: hourly or monthly. Defaults to hourly. Changing this value replaces the machine.
 - `destroy_when` (String) When to terminate the machine: now (default) or period_end. Immediate cancellation of a prepaid period may return unused time as account credit.
-- `extra_disk_gb` (Number) Total extra system disk in GB above the plan, selected from the plan's `extra_disk` options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes.
+- `extra_disk_gb` (Number) Total extra system disk in GB above the plan, selected from the plan's `extra_disk` options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes. Growing the disk requires the `vm.disk:update` policy action; `vm:update` alone is not sufficient.
 - `ssh_keys` (Set of String) Account SSH key fingerprints or IDs to install when provisioning. Changing this value replaces the machine.
 - `vpc` (Number) Private network ID to attach at creation. This creation-only setting is not refreshed for network drift; do not manage the same attachment with `ffxf_vpc_member`.
 - `vpc_ip` (String) Private IPv4 address to request at creation; requires `vpc`. This creation-only setting is not refreshed for network drift. Changing it replaces the machine.
