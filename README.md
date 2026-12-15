@@ -6,7 +6,7 @@ The provider supports `ffxf_instance`, `ffxf_vpc`, `ffxf_firewall`, `ffxf_firewa
 
 Use firewalls to manage inbound and outbound rules, then attach them to machines with `ffxf_firewall_member`. Load balancers are attached to a private network and configured with pools (including their complete target sets) and listeners (including their complete routing rules). HTTPS certificates are managed by FFXF Cloud. The instance resource tracks its assigned ID and IPv4 address, and applies hostname changes in place. Changes to plan, region, image, or billing replace the instance; changing a load balancer's VPC also requires replacement.
 
-An instance can join a VPC at creation using `vpc` and optionally `vpc_ip`; do not also manage that attachment with `ffxf_vpc_member`. Set `extra_disk_gb` to a size offered by the plan to grow the system disk; increases are in place, require the `vm:create` permission, and cannot be reversed. For a prepaid VM, an unpaid upgrade invoice must be paid before applying again. `disk_resize` reports whether growth is in progress or the guest must take the new space.
+An instance can join a VPC at creation using `vpc` and optionally `vpc_ip`; do not also manage that attachment with `ffxf_vpc_member`. Set `extra_disk_gb` to a size offered by the plan to grow the system disk; increases are in place, require the `vms.create` API scope and `vm.disk:update` policy action (`vm:update` alone is not sufficient), and cannot be reversed. For a prepaid VM, an unpaid upgrade invoice must be paid before applying again. `disk_resize` reports whether growth is in progress or the guest must take the new space.
 
 ## Configuration
 

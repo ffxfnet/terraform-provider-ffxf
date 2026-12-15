@@ -97,7 +97,7 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"extra_disk_gb": schema.Int64Attribute{
-				Optional: true, Description: "Total extra system disk in GB above the plan, selected from the plan's extra_disk options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes.",
+				Optional: true, Description: "Total extra system disk in GB above the plan, selected from the plan's extra_disk options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes. Growing the disk requires the `vm.disk:update` policy action; `vm:update` alone is not sufficient.",
 			},
 			"disk_gb":     schema.Int64Attribute{Computed: true, Description: "System disk size in GB, including the extra disk."},
 			"disk_resize": schema.StringAttribute{Computed: true, Description: "Disk growth status: resizing, restart_to_use, or null. Linux needs a restart; on Windows extend the volume."},
