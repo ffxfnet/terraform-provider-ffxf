@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,18 @@ func TestNetworkOperations(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":8,"name":"edge","status":"active","vpc":12,"pools":[],"listeners":[]}],"quota":3}`))
 		case "GET /load-balancers/8", "PATCH /load-balancers/8":
 			_, _ = w.Write([]byte(loadBalancerBody))
+		case "POST /load-balancers/8/billing":
+			if r.Header.Get("Idempotency-Key") == "" {
+				t.Error("billing request missing idempotency key")
+			}
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode billing request: %v", err)
+			}
+			if body["billing"] != "yearly" || body["coupon"] != "PROMO" {
+				t.Errorf("billing request = %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"data":{"billing":"yearly","paid":true}}`))
 		case "DELETE /load-balancers/8":
 			w.WriteHeader(http.StatusAccepted)
 		case "GET /load-balancers/8/metrics":
@@ -96,6 +109,10 @@ func TestNetworkOperations(t *testing.T) {
 	}
 	if _, err := apiClient.RenameLoadBalancer(ctx, 8, "edge"); err != nil {
 		t.Fatalf("RenameLoadBalancer() error = %v", err)
+	}
+	coupon := "PROMO"
+	if result, err := apiClient.ChangeLoadBalancerBilling(ctx, 8, "yearly", &coupon, "billing-key"); err != nil || result.Data.Billing != "yearly" || !result.Data.Paid {
+		t.Fatalf("ChangeLoadBalancerBilling() = %#v, %v", result, err)
 	}
 	if err := apiClient.DeleteLoadBalancer(ctx, 8); err != nil {
 		t.Fatalf("DeleteLoadBalancer() error = %v", err)

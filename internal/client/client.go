@@ -54,6 +54,7 @@ type CreateVmRequest struct {
 	Image       string   `json:"image"`
 	Hostname    string   `json:"hostname"`
 	Billing     string   `json:"billing"`
+	Coupon      string   `json:"coupon,omitempty"`
 	SSHKeys     []string `json:"ssh_keys,omitempty"`
 	VPC         *int64   `json:"vpc,omitempty"`
 	VPCIP       *string  `json:"vpc_ip,omitempty"`
@@ -91,18 +92,42 @@ type VMInvoice struct {
 }
 
 type VM struct {
-	ID       int      `json:"id"`
-	Hostname string   `json:"hostname"`
-	Status   string   `json:"status"`
-	Plan     string   `json:"plan"`
-	Region   string   `json:"region"`
-	Image    string   `json:"image"`
-	IPv4     *string  `json:"ipv4"`
-	Specs    *VMSpecs `json:"specs"`
-	Billing  struct {
-		Mode string `json:"mode"`
-	} `json:"billing"`
-	VMAreaIPv6 *string `json:"ipv6"`
+	ID         int       `json:"id"`
+	Hostname   string    `json:"hostname"`
+	Status     string    `json:"status"`
+	Plan       string    `json:"plan"`
+	Region     string    `json:"region"`
+	Image      string    `json:"image"`
+	IPv4       *string   `json:"ipv4"`
+	Specs      *VMSpecs  `json:"specs"`
+	Billing    VMBilling `json:"billing"`
+	VMAreaIPv6 *string   `json:"ipv6"`
+}
+
+type VMBilling struct {
+	Mode           string                 `json:"mode"`
+	PendingInvoice *BillingPendingInvoice `json:"pending_invoice"`
+}
+
+type BillingPendingInvoice struct {
+	ID   int64  `json:"id"`
+	Mode string `json:"mode"`
+	URL  string `json:"url"`
+}
+
+type BillingChange struct {
+	Billing string                `json:"billing"`
+	Paid    bool                  `json:"paid"`
+	Invoice *BillingChangeInvoice `json:"invoice"`
+}
+
+type BillingChangeInvoice struct {
+	ID  int64  `json:"id"`
+	URL string `json:"url"`
+}
+
+type BillingChangeResponse struct {
+	Data BillingChange `json:"data"`
 }
 
 type VMResponse struct {
@@ -375,6 +400,17 @@ func (c *Client) UpdateVM(ctx context.Context, vmID int64, hostname string) (*VM
 	}
 
 	return &result, nil
+}
+
+func (c *Client) ChangeVMBilling(ctx context.Context, vmID int64, billing string, coupon *string, key string) (*BillingChangeResponse, error) {
+	var result BillingChangeResponse
+	path := networkIDPath("vms", vmID) + "/billing"
+	body := map[string]string{"billing": billing}
+	if coupon != nil && *coupon != "" {
+		body["coupon"] = *coupon
+	}
+	err := c.networkRequestWithHeaders(ctx, http.MethodPost, path, body, &result, []int{http.StatusOK}, map[string]string{"Idempotency-Key": key})
+	return &result, err
 }
 
 func (c *Client) WaitForAction(ctx context.Context, actionID int) error {

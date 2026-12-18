@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/ffxfnet/terraform-provider-ffxf/internal/client"
 	"github.com/google/uuid"
@@ -36,6 +37,7 @@ type LoadBalancerResourceModel struct {
 	Billing       types.Object `tfsdk:"billing"`
 	BillingMode   types.String `tfsdk:"billing_mode"`
 	Coupon        types.String `tfsdk:"coupon"`
+	BillingCoupon types.String `tfsdk:"billing_coupon"`
 }
 
 type LoadBalancerCertificateModel struct {
@@ -66,8 +68,9 @@ func (r *LoadBalancerResource) Schema(ctx context.Context, req resource.SchemaRe
 			"last_seen_at":   schema.StringAttribute{Computed: true},
 			"last_error":     schema.StringAttribute{Computed: true},
 			"created_at":     schema.StringAttribute{Computed: true},
-			"billing_mode":   schema.StringAttribute{Optional: true, Description: "Creation billing period: hourly (default), monthly, or yearly. Changes require replacement.", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
-			"coupon":         schema.StringAttribute{Optional: true, Description: "Creation promo code for the first monthly or yearly period. Changes require replacement.", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+			"billing_mode":   schema.StringAttribute{Optional: true, Computed: true, Description: "Billing period: hourly (default), monthly, or yearly. Monthly and yearly periods can be selected after creation; an unpaid invoice leaves the current period active until payment."},
+			"coupon":         schema.StringAttribute{Optional: true, Description: "Promo code for the initial monthly or yearly period.", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+			"billing_coupon": schema.StringAttribute{Optional: true, Description: "Promo code for a billing change. A changed value must be applied together with a billing change."},
 			"certificates": schema.ListNestedAttribute{Computed: true, Description: "Managed HTTPS certificates and their current issuance status.", NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"hostname": schema.StringAttribute{Computed: true}, "status": schema.StringAttribute{Computed: true},
 				"expires_at": schema.StringAttribute{Computed: true}, "error": schema.StringAttribute{Computed: true},
@@ -95,6 +98,10 @@ func (r *LoadBalancerResource) Create(ctx context.Context, req resource.CreateRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if !plan.BillingCoupon.IsNull() && !plan.BillingCoupon.IsUnknown() {
+		resp.Diagnostics.AddError("Load balancer billing coupon requires an existing billing change", "Use coupon for the initial order or apply billing_coupon together with a billing change after the load balancer has been created.")
+		return
+	}
 	options := map[string]any{}
 	if !plan.BillingMode.IsNull() && !plan.BillingMode.IsUnknown() {
 		options["billing"] = plan.BillingMode.ValueString()
@@ -107,11 +114,12 @@ func (r *LoadBalancerResource) Create(ctx context.Context, req resource.CreateRe
 		resp.Diagnostics.AddError("Error creating FFXF load balancer", err.Error())
 		return
 	}
+	requestedBilling := plan.BillingMode
 	setLoadBalancerModel(ctx, &plan, lb.Data, &resp.Diagnostics)
-	if !plan.BillingMode.IsNull() && !plan.BillingMode.IsUnknown() {
+	if !requestedBilling.IsNull() && !requestedBilling.IsUnknown() {
 		if lb.Data.Billing == nil {
 			resp.Diagnostics.AddWarning("Billing period unavailable", "The load balancer was created, but its billing status is unavailable. Check billing in the console.")
-		} else if lb.Data.Billing.Mode != plan.BillingMode.ValueString() && (lb.Data.Billing.PendingInvoice == nil || lb.Data.Billing.PendingInvoice.Mode != plan.BillingMode.ValueString()) {
+		} else if lb.Data.Billing.Mode != requestedBilling.ValueString() && (lb.Data.Billing.PendingInvoice == nil || lb.Data.Billing.PendingInvoice.Mode != requestedBilling.ValueString()) {
 			resp.Diagnostics.AddWarning("Billing period not ordered", "The load balancer was created, but the requested billing period is neither active nor pending. Check billing in the console.")
 		}
 	}
@@ -145,12 +153,54 @@ func (r *LoadBalancerResource) Update(ctx context.Context, req resource.UpdateRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	lb, err := r.client.RenameLoadBalancer(ctx, state.ID.ValueInt64(), plan.Name.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Error renaming FFXF load balancer", err.Error())
+	billingChanged := !plan.BillingMode.IsNull() && !plan.BillingMode.IsUnknown() &&
+		(state.BillingMode.IsNull() || state.BillingMode.IsUnknown() || !plan.BillingMode.Equal(state.BillingMode))
+	billingCouponChanged := !plan.BillingCoupon.IsUnknown() && !plan.BillingCoupon.Equal(state.BillingCoupon)
+	if billingCouponChanged && !billingChanged {
+		resp.Diagnostics.AddError("Load balancer billing coupon requires a billing change", "A promo code can only be applied when changing the billing period. Change billing in the same apply or restore the existing billing_coupon configuration.")
 		return
 	}
-	setLoadBalancerModel(ctx, &plan, lb.Data, &resp.Diagnostics)
+	if !plan.Name.Equal(state.Name) {
+		lb, err := r.client.RenameLoadBalancer(ctx, state.ID.ValueInt64(), plan.Name.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error renaming FFXF load balancer", err.Error())
+			return
+		}
+		setLoadBalancerModel(ctx, &state, lb.Data, &resp.Diagnostics)
+	}
+	if billingChanged {
+		var coupon *string
+		if billingCouponChanged && !plan.BillingCoupon.IsNull() {
+			value := plan.BillingCoupon.ValueString()
+			coupon = &value
+		}
+		result, err := r.client.ChangeLoadBalancerBilling(ctx, state.ID.ValueInt64(), plan.BillingMode.ValueString(), coupon, uuid.NewString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error changing FFXF load balancer billing", err.Error())
+			return
+		}
+		if !result.Data.Paid && result.Data.Invoice != nil {
+			resp.Diagnostics.AddWarning("FFXF load balancer billing change awaiting payment", fmt.Sprintf("Pay invoice %d at %s before the new billing period starts.", result.Data.Invoice.ID, result.Data.Invoice.URL))
+		}
+		lb, err := r.client.GetLoadBalancer(ctx, state.ID.ValueInt64())
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading updated FFXF load balancer billing", err.Error())
+			return
+		}
+		setLoadBalancerModel(ctx, &state, lb.Data, &resp.Diagnostics)
+		state.BillingMode = plan.BillingMode
+	}
+	plan.Billing = state.Billing
+	plan.BillingMode = state.BillingMode
+	plan.Status = state.Status
+	plan.IPv4 = state.IPv4
+	plan.IPv6 = state.IPv6
+	plan.DNSName = state.DNSName
+	plan.ConfigApplied = state.ConfigApplied
+	plan.LastSeenAt = state.LastSeenAt
+	plan.LastError = state.LastError
+	plan.CreatedAt = state.CreatedAt
+	plan.Certificates = state.Certificates
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -204,6 +254,9 @@ func setLoadBalancerModel(ctx context.Context, state *LoadBalancerResourceModel,
 	billingTypes := loadBalancerBillingTypes()
 	if lb.Billing == nil {
 		state.Billing = types.ObjectNull(billingTypes)
+		if state.BillingMode.IsUnknown() {
+			state.BillingMode = types.StringNull()
+		}
 	} else {
 		invoice := types.ObjectNull(invoiceTypes)
 		if lb.Billing.PendingInvoice != nil {
@@ -219,6 +272,11 @@ func setLoadBalancerModel(ctx context.Context, state *LoadBalancerResourceModel,
 		})
 		diagnostics.Append(billingDiags...)
 		state.Billing = billing
+		if lb.Billing.PendingInvoice != nil && lb.Billing.PendingInvoice.Mode != "" {
+			state.BillingMode = types.StringValue(lb.Billing.PendingInvoice.Mode)
+		} else if lb.Billing.Mode != "" {
+			state.BillingMode = types.StringValue(lb.Billing.Mode)
+		}
 	}
 }
 

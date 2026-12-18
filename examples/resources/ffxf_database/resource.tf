@@ -3,4 +3,5 @@ resource "ffxf_database" "example" {
   vpc     = 123
   billing = "monthly"
   # coupon = "PROMO"
+  # high_availability = true
 }

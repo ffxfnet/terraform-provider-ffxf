@@ -20,7 +20,7 @@ func TestInstanceReadRefreshesState(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/vms/42" {
 			t.Errorf("request = %s %s, want GET /vms/42", r.Method, r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"data":{"id":42,"hostname":"web-01","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":null,"billing":{"mode":"hourly"}}}`))
+		_, _ = w.Write([]byte(`{"data":{"id":42,"hostname":"web-01","status":"running","plan":"nano","region":"montreal","image":"debian-13","ipv4":null,"billing":{"mode":"hourly","pending_invoice":{"id":7,"mode":"monthly","url":"https://panel/invoice/7"}}}}`))
 	}))
 	defer server.Close()
 
@@ -51,6 +51,9 @@ func TestInstanceReadRefreshesState(t *testing.T) {
 	}
 	if !got.IPv4.IsNull() {
 		t.Errorf("Read() IPv4 = %v, want null", got.IPv4)
+	}
+	if got.Billing.ValueString() != "monthly" {
+		t.Errorf("Read() Billing = %q, want pending monthly mode", got.Billing.ValueString())
 	}
 }
 
@@ -137,6 +140,56 @@ func TestInstanceUpdateChangesHostname(t *testing.T) {
 	}
 }
 
+func TestInstanceUpdateChangesBillingWithoutReplacement(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/vms/42/billing" {
+			t.Errorf("request = %s %s, want POST /vms/42/billing", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Idempotency-Key") == "" {
+			t.Error("billing change request missing idempotency key")
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode billing request: %v", err)
+		}
+		if body["billing"] != "monthly" || body["coupon"] != "PROMO" {
+			t.Errorf("billing request = %#v", body)
+		}
+		_, _ = w.Write([]byte(`{"data":{"billing":"monthly","paid":false,"invoice":{"id":12,"url":"https://panel/invoice/12"}}}`))
+	}))
+	defer server.Close()
+
+	instance := &InstanceResource{client: testAPIClient(server)}
+	state := newInstanceState(t, InstanceResourceModel{
+		ID: types.Int64Value(42), Hostname: types.StringValue("web-01"),
+		Plan: types.StringValue("nano"), Region: types.StringValue("montreal"),
+		Image: types.StringValue("debian-13"), Billing: types.StringValue("hourly"),
+		ExtraDiskGB: types.Int64Null(), Coupon: types.StringNull(), BillingCoupon: types.StringNull(),
+	})
+	plan := newInstancePlan(t, InstanceResourceModel{
+		ID: types.Int64Value(42), Hostname: types.StringValue("web-01"),
+		Plan: types.StringValue("nano"), Region: types.StringValue("montreal"),
+		Image: types.StringValue("debian-13"), Billing: types.StringValue("monthly"),
+		ExtraDiskGB: types.Int64Null(), Coupon: types.StringNull(), BillingCoupon: types.StringValue("PROMO"),
+	})
+	response := resource.UpdateResponse{State: state}
+	instance.Update(context.Background(), resource.UpdateRequest{Plan: plan, State: state}, &response)
+	if response.Diagnostics.HasError() || len(response.Diagnostics) != 1 {
+		t.Fatalf("Update() diagnostics = %v, want one invoice warning", response.Diagnostics)
+	}
+	var got InstanceResourceModel
+	response.Diagnostics.Append(response.State.Get(context.Background(), &got)...)
+	if response.Diagnostics.HasError() || got.Billing.ValueString() != "monthly" {
+		t.Fatalf("updated billing state = %#v, diagnostics = %v", got.Billing, response.Diagnostics)
+	}
+	var schemaResponse resource.SchemaResponse
+	instance.Schema(context.Background(), resource.SchemaRequest{}, &schemaResponse)
+	billing := schemaResponse.Schema.Attributes["billing"].(resourceSchema.StringAttribute)
+	if len(billing.PlanModifiers) != 0 {
+		t.Fatal("billing changes must not require replacement")
+	}
+}
+
 func TestInstanceConfigureSetsClient(t *testing.T) {
 	instance := &InstanceResource{}
 	apiClient := client.NewClient("https://example.test/v1", "token")
@@ -158,8 +211,8 @@ func TestInstanceCreateSetsStateWithoutAction(t *testing.T) {
 		var request client.CreateVmRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode Create() request: %v", err)
-		} else if request.Billing != "hourly" {
-			t.Errorf("Create() billing = %q, want hourly default", request.Billing)
+		} else if request.Billing != "hourly" || request.Coupon != "PROMO" {
+			t.Errorf("Create() billing and coupon = %q, %q, want hourly default and PROMO", request.Billing, request.Coupon)
 		}
 		_, _ = w.Write([]byte(`{"data":{"vm":{"id":42,"hostname":"web-01","status":"pending_payment","ipv4":"192.0.2.4"},"action":{"id":0}}}`))
 	}))
@@ -173,6 +226,7 @@ func TestInstanceCreateSetsStateWithoutAction(t *testing.T) {
 		Region:   types.StringValue("montreal"),
 		Image:    types.StringValue("debian-13"),
 		Billing:  types.StringNull(),
+		Coupon:   types.StringValue("PROMO"),
 		IPv4:     types.StringUnknown(),
 	})
 	state := newInstanceState(t, InstanceResourceModel{

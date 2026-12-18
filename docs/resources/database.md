@@ -11,14 +11,17 @@ description: |-
 Creates and manages a FFXF Cloud database. Databases are in beta; an account without database access receives HTTP 403.
 
 Monthly and yearly periods are charged from credit when available; otherwise
-the database remains hourly until its invoice is paid. `billing` represents
-the pending period while an invoice is outstanding; inspect
+the current period remains active until the invoice is paid. `billing`
+represents the pending period while an invoice is outstanding; inspect
 `jsondecode(database_json).billing` for the actual mode and pending invoice.
-Coupons apply only to the initial monthly or yearly period and cannot be changed later. If the panel
-creates the database but cannot order the period, a warning is emitted and the
-next refresh reports the actual mode. Billing changes are not supported by the
-database API; reconcile billing in the console or configuration. The provider
-reports an error rather than automatically replacing a database over billing drift.
+Billing can move from hourly to monthly or yearly, and from monthly to yearly;
+it cannot be moved back to a shorter period. A promo code can be applied on
+creation or together with a billing change. If a billing change is awaiting
+payment, the provider emits a warning and keeps the requested period in state.
+
+High availability can be enabled when creating a database or changed later.
+The standby is billed at the same period as the database, and enabling it
+requires at least one finished backup.
 
 ## Example Usage
 
@@ -28,6 +31,7 @@ resource "ffxf_database" "example" {
   vpc     = 123
   billing = "monthly"
   # coupon = "PROMO"
+  # high_availability = true
 }
 ```
 
@@ -41,15 +45,16 @@ resource "ffxf_database" "example" {
 
 ### Optional
 
-- `billing` (String) Creation billing period: hourly, monthly, or yearly. A pending invoice's requested period is shown until paid; actual billing and invoice details are in database_json. Billing changes are not supported.
-- `coupon` (String) Creation promo code for the first monthly or yearly period. Changes are not supported.
+- `billing` (String) Billing period: hourly, monthly, or yearly. Monthly and yearly periods can be selected after creation; an unpaid invoice's requested period is shown until paid.
+- `coupon` (String) Promo code for the initial monthly or yearly period, or a later billing change. It is only sent when changed together with billing.
 - `disk_cap_gb` (Number) Maximum disk usage in GB, from 1 to 1000.
 - `engine` (String) Database engine: postgresql, mysql (Percona Server), mariadb, or valkey.
 - `eviction_policy` (String) Valkey eviction policy; not used by other engines.
+- `high_availability` (Boolean) Keep a standby database on separate hardware for automatic failover. Enabling it is billed at the same period as the database and requires a finished backup.
 - `maintenance_day` (Number) Weekly maintenance day, where 0 is Sunday.
 - `maintenance_hour` (Number) Weekly maintenance hour in the database's timezone.
 - `size_gb` (Number) Database memory size in GB. Resizing is in place and supports increases only.
-- `version` (String) Major engine version. Defaults to the latest version available in database options.
+- `version` (String) Major engine version. Defaults to the engine's default version shown in database options; this may not be the newest available version.
 
 ### Read-Only
 

@@ -12,9 +12,10 @@ Creates and manages a metered FFXF Cloud load balancer in a private network. Con
 
 Monthly and yearly orders are charged from credit when available; otherwise
 `billing.pending_invoice` identifies the invoice to pay and the resource
-continues hourly until payment. Coupons apply only to the initial monthly or
-yearly period. The panel can create the resource without ordering the period
-if billing fails; check the returned billing object and any provider warning.
+continues hourly until payment. `coupon` applies to the initial period;
+`billing_coupon` applies a promo code to a later billing change.
+The panel can create the resource without ordering the period if billing fails;
+check the returned billing object and any provider warning.
 
 ## Example Usage
 
@@ -68,8 +69,9 @@ resource "ffxf_load_balancer_listener" "https" {
 
 ### Optional
 
-- `billing_mode` (String) Creation billing period: hourly (default), monthly, or yearly. Changes require replacement.
-- `coupon` (String) Creation promo code for the first monthly or yearly period. Changes require replacement.
+- `billing_mode` (String) Billing period: hourly (default), monthly, or yearly. Monthly and yearly periods can be selected after creation; an unpaid invoice leaves the current period active until payment.
+- `coupon` (String) Promo code for the initial monthly or yearly period.
+- `billing_coupon` (String) Promo code for a billing change. A changed value must be applied together with a billing change.
 
 ### Read-Only
 

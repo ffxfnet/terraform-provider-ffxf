@@ -256,6 +256,17 @@ func (c *Client) RenameLoadBalancer(ctx context.Context, id int64, name string) 
 	return &result, err
 }
 
+func (c *Client) ChangeLoadBalancerBilling(ctx context.Context, id int64, billing string, coupon *string, key string) (*BillingChangeResponse, error) {
+	var result BillingChangeResponse
+	path := networkIDPath("load-balancers", id) + "/billing"
+	body := map[string]string{"billing": billing}
+	if coupon != nil && *coupon != "" {
+		body["coupon"] = *coupon
+	}
+	err := c.networkRequestWithHeaders(ctx, http.MethodPost, path, body, &result, []int{http.StatusOK}, map[string]string{"Idempotency-Key": key})
+	return &result, err
+}
+
 func (c *Client) DeleteLoadBalancer(ctx context.Context, id int64) error {
 	return c.networkRequest(ctx, http.MethodDelete, networkIDPath("load-balancers", id), nil, nil, http.StatusAccepted)
 }

@@ -3,12 +3,17 @@
 page_title: "ffxf_instance Resource - ffxf"
 subcategory: ""
 description: |-
-  Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, image, or billing mode replaces the machine; changing the hostname updates it in place.
+  Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, or image replaces the machine; changing the hostname and billing period updates it in place.
 ---
 
 # ffxf_instance (Resource)
 
-Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, image, or billing mode replaces the machine; changing the hostname updates it in place.
+Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, or image replaces the machine; changing the hostname and billing period updates it in place.
+
+Monthly and yearly billing can be selected at creation or moved to from hourly
+billing; monthly can also be moved to yearly. An unpaid invoice leaves the
+machine on its current period until payment. `coupon` applies to the initial
+period; `billing_coupon` applies a promo code to a later billing change.
 
 ## Example Usage
 
@@ -46,7 +51,9 @@ resource "ffxf_instance" "example" {
 
 ### Optional
 
-- `billing` (String) Billing mode: hourly or monthly. Defaults to hourly. Changing this value replaces the machine.
+- `billing` (String) Billing mode: hourly (default), monthly, or yearly. Monthly and yearly billing can be selected after creation; an unpaid invoice leaves the current period active until payment.
+- `coupon` (String) Promo code for the initial monthly or yearly period.
+- `billing_coupon` (String) Promo code for a billing change. A changed value must be applied together with a billing change.
 - `destroy_when` (String) When to terminate the machine: now (default) or period_end. Immediate cancellation of a prepaid period may return unused time as account credit.
 - `extra_disk_gb` (Number) Total extra system disk in GB above the plan, selected from the plan's `extra_disk` options. Increases are applied in place; disks cannot shrink. A pending invoice must be paid before growth completes. Growing the disk requires the `vm.disk:update` policy action; `vm:update` alone is not sufficient.
 - `ssh_keys` (Set of String) Account SSH key fingerprints or IDs to install when provisioning. Changing this value replaces the machine.

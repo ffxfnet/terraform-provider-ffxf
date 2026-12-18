@@ -36,6 +36,7 @@ type databaseResourceModel struct {
 	SizeGB               types.Int64  `tfsdk:"size_gb"`
 	Billing              types.String `tfsdk:"billing"`
 	Coupon               types.String `tfsdk:"coupon"`
+	HighAvailability     types.Bool   `tfsdk:"high_availability"`
 	MaintenanceDay       types.Int64  `tfsdk:"maintenance_day"`
 	MaintenanceHour      types.Int64  `tfsdk:"maintenance_hour"`
 	DiskCapGB            types.Int64  `tfsdk:"disk_cap_gb"`
@@ -75,10 +76,11 @@ func (r *databaseResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 		"name":                   schema.StringAttribute{Required: true, Description: "Database name, up to 64 characters."},
 		"vpc":                    schema.Int64Attribute{Required: true, Description: "Private network ID where the database receives its address.", PlanModifiers: replaceVPC},
 		"engine":                 schema.StringAttribute{Optional: true, Computed: true, Description: "Database engine: postgresql, mysql (Percona Server), mariadb, or valkey."},
-		"version":                schema.StringAttribute{Optional: true, Computed: true, Description: "Major engine version. Defaults to the latest version available in database options."},
+		"version":                schema.StringAttribute{Optional: true, Computed: true, Description: "Major engine version. Defaults to the engine's default version shown in database options; this may not be the newest available version."},
 		"size_gb":                schema.Int64Attribute{Optional: true, Computed: true, Description: "Database memory size in GB. Resizing is in place and supports increases only."},
-		"billing":                schema.StringAttribute{Optional: true, Computed: true, Description: "Creation billing period: hourly, monthly, or yearly. A pending invoice's requested period is shown until paid; actual billing and invoice details are in database_json. Billing changes are not supported."},
-		"coupon":                 schema.StringAttribute{Optional: true, Description: "Creation promo code for the first monthly or yearly period. Changes are not supported."},
+		"billing":                schema.StringAttribute{Optional: true, Computed: true, Description: "Billing period: hourly, monthly, or yearly. Monthly and yearly periods can be selected after creation; an unpaid invoice's requested period is shown until paid."},
+		"coupon":                 schema.StringAttribute{Optional: true, Description: "Promo code for the initial monthly or yearly period, or a later billing change. It is only sent when changed together with billing."},
+		"high_availability":      schema.BoolAttribute{Optional: true, Computed: true, Description: "Keep a standby database on separate hardware for automatic failover. Enabling it is billed at the same period as the database and requires a finished backup."},
 		"maintenance_day":        schema.Int64Attribute{Optional: true, Computed: true, Description: "Weekly maintenance day, where 0 is Sunday."},
 		"maintenance_hour":       schema.Int64Attribute{Optional: true, Computed: true, Description: "Weekly maintenance hour in the database's timezone."},
 		"disk_cap_gb":            schema.Int64Attribute{Optional: true, Computed: true, Description: "Maximum disk usage in GB, from 1 to 1000."},
@@ -132,6 +134,9 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 	if !plan.Coupon.IsNull() && !plan.Coupon.IsUnknown() {
 		body["coupon"] = plan.Coupon.ValueString()
 	}
+	if !plan.HighAvailability.IsNull() && !plan.HighAvailability.IsUnknown() {
+		body["high_availability"] = plan.HighAvailability.ValueBool()
+	}
 	database, err := r.client.DatabaseCreate(ctx, body, uuid.NewString())
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating FFXF database", err.Error())
@@ -181,14 +186,15 @@ func (r *databaseResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 	requestedBilling := plan.Billing
-	if !requestedBilling.IsUnknown() && !requestedBilling.Equal(state.Billing) {
-		resp.Diagnostics.AddError("Database billing changes are not supported", "The database API only accepts billing on creation. Change billing in the console, or reconcile the configuration with the actual or pending billing period. The provider will not replace the database automatically.")
+	billingChanged := !requestedBilling.IsNull() && !requestedBilling.IsUnknown() &&
+		(state.Billing.IsNull() || state.Billing.IsUnknown() || !requestedBilling.Equal(state.Billing))
+	couponChanged := !plan.Coupon.IsUnknown() && !plan.Coupon.Equal(state.Coupon)
+	if couponChanged && !billingChanged {
+		resp.Diagnostics.AddError("Database coupon requires a billing change", "A promo code can only be applied when changing the billing period. Change billing in the same apply or restore the existing coupon configuration.")
 		return
 	}
-	if !plan.Coupon.IsUnknown() && !plan.Coupon.Equal(state.Coupon) {
-		resp.Diagnostics.AddError("Database coupon changes are not supported", "Coupons can only be used when creating the database. The provider will not replace the database automatically.")
-		return
-	}
+	highAvailabilityChanged := !plan.HighAvailability.IsNull() && !plan.HighAvailability.IsUnknown() &&
+		(state.HighAvailability.IsNull() || state.HighAvailability.IsUnknown() || !plan.HighAvailability.Equal(state.HighAvailability))
 	body := map[string]any{}
 	if !plan.Name.Equal(state.Name) {
 		body["name"] = plan.Name.ValueString()
@@ -207,6 +213,27 @@ func (r *databaseResource) Update(ctx context.Context, req resource.UpdateReques
 	if len(body) > 0 {
 		if _, err := r.client.DatabasePatch(ctx, state.ID.ValueInt64(), body); err != nil {
 			resp.Diagnostics.AddError("Error updating FFXF database", err.Error())
+			return
+		}
+	}
+	if billingChanged {
+		var coupon *string
+		if couponChanged && !plan.Coupon.IsNull() {
+			value := plan.Coupon.ValueString()
+			coupon = &value
+		}
+		result, err := r.client.ChangeDatabaseBilling(ctx, state.ID.ValueInt64(), requestedBilling.ValueString(), coupon, uuid.NewString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error changing FFXF database billing", err.Error())
+			return
+		}
+		if !result.Data.Paid && result.Data.Invoice != nil {
+			resp.Diagnostics.AddWarning("FFXF database billing change awaiting payment", fmt.Sprintf("Pay invoice %d at %s before the new billing period starts.", result.Data.Invoice.ID, result.Data.Invoice.URL))
+		}
+	}
+	if highAvailabilityChanged {
+		if _, err := r.client.SetDatabaseHighAvailability(ctx, state.ID.ValueInt64(), plan.HighAvailability.ValueBool()); err != nil {
+			resp.Diagnostics.AddError("Error updating FFXF database high availability", err.Error())
 			return
 		}
 	}
@@ -335,6 +362,11 @@ func databaseSetResourceModel(ctx context.Context, model *databaseResourceModel,
 	}
 	model.EngineVersion = nullableString(value.EngineVersion)
 	model.Region = nullableString(value.Region)
+	if value.HighAvailability == nil {
+		model.HighAvailability = types.BoolNull()
+	} else {
+		model.HighAvailability = types.BoolValue(value.HighAvailability.Enabled)
+	}
 	model.CreatedAt = types.StringValue(value.CreatedAt)
 	model.DatabaseJSON = databaseJSONValue(value.DatabaseJSON, diagnostics)
 	model.EvictionPolicy = nullableString(value.EvictionPolicy)

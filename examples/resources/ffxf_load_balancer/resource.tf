@@ -3,6 +3,7 @@ resource "ffxf_load_balancer" "web" {
   vpc          = ffxf_vpc.production.id
   billing_mode = "monthly"
   # coupon = "PROMO"
+  # billing_coupon = "PROMO" # Use with a later billing_mode change.
 }
 
 resource "ffxf_load_balancer_pool" "frontend" {
