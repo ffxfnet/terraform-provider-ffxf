@@ -8,25 +8,33 @@ import (
 )
 
 type Database struct {
-	ID             int64             `json:"id"`
-	Name           string            `json:"name"`
-	Status         string            `json:"status"`
-	Engine         string            `json:"engine"`
-	Version        string            `json:"version"`
-	EngineVersion  *string           `json:"engine_version"`
-	Region         *string           `json:"region"`
-	VPC            int64             `json:"vpc"`
-	SizeGB         *int64            `json:"size_gb"`
-	EvictionPolicy *string           `json:"eviction_policy"`
-	Maintenance    json.RawMessage   `json:"maintenance"`
-	Billing        json.RawMessage   `json:"billing"`
-	Connection     json.RawMessage   `json:"connection"`
-	PublicAccess   json.RawMessage   `json:"public_access"`
-	Disk           json.RawMessage   `json:"disk"`
-	Users          []DatabaseUser    `json:"users"`
-	Databases      []LogicalDatabase `json:"databases"`
-	CreatedAt      string            `json:"created_at"`
-	DatabaseJSON   json.RawMessage   `json:"-"`
+	ID               int64                     `json:"id"`
+	Name             string                    `json:"name"`
+	Status           string                    `json:"status"`
+	Engine           string                    `json:"engine"`
+	Version          string                    `json:"version"`
+	EngineVersion    *string                   `json:"engine_version"`
+	Region           *string                   `json:"region"`
+	VPC              int64                     `json:"vpc"`
+	SizeGB           *int64                    `json:"size_gb"`
+	EvictionPolicy   *string                   `json:"eviction_policy"`
+	Maintenance      json.RawMessage           `json:"maintenance"`
+	Billing          json.RawMessage           `json:"billing"`
+	Connection       json.RawMessage           `json:"connection"`
+	PublicAccess     json.RawMessage           `json:"public_access"`
+	Disk             json.RawMessage           `json:"disk"`
+	Users            []DatabaseUser            `json:"users"`
+	Databases        []LogicalDatabase         `json:"databases"`
+	HighAvailability *DatabaseHighAvailability `json:"high_availability"`
+	CreatedAt        string                    `json:"created_at"`
+	DatabaseJSON     json.RawMessage           `json:"-"`
+}
+
+type DatabaseHighAvailability struct {
+	Enabled        bool    `json:"enabled"`
+	Status         *string `json:"status"`
+	LagSeconds     *int64  `json:"lag_seconds"`
+	LastFailoverAt *string `json:"last_failover_at"`
 }
 
 func (database *Database) UnmarshalJSON(data []byte) error {
@@ -90,6 +98,22 @@ func (c *Client) DatabasePatch(ctx context.Context, id int64, body map[string]an
 func (c *Client) DatabaseResize(ctx context.Context, id, size int64, key string) (*DatabaseResponse, error) {
 	var result DatabaseResponse
 	err := c.networkRequestWithHeaders(ctx, http.MethodPost, networkIDPath("databases", id)+"/resize", map[string]int64{"size_gb": size}, &result, []int{http.StatusAccepted}, map[string]string{"Idempotency-Key": key})
+	return &result, err
+}
+
+func (c *Client) ChangeDatabaseBilling(ctx context.Context, id int64, billing string, coupon *string, key string) (*BillingChangeResponse, error) {
+	body := map[string]string{"billing": billing}
+	if coupon != nil && *coupon != "" {
+		body["coupon"] = *coupon
+	}
+	var result BillingChangeResponse
+	err := c.networkRequestWithHeaders(ctx, http.MethodPost, networkIDPath("databases", id)+"/billing", body, &result, []int{http.StatusOK}, map[string]string{"Idempotency-Key": key})
+	return &result, err
+}
+
+func (c *Client) SetDatabaseHighAvailability(ctx context.Context, id int64, enabled bool) (*DatabaseResponse, error) {
+	var result DatabaseResponse
+	err := c.networkRequest(ctx, http.MethodPut, networkIDPath("databases", id)+"/high-availability", map[string]bool{"enabled": enabled}, &result, http.StatusOK)
 	return &result, err
 }
 

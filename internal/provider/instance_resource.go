@@ -36,6 +36,8 @@ type InstanceResourceModel struct {
 	Region            types.String `tfsdk:"region"`
 	Image             types.String `tfsdk:"image"`
 	Billing           types.String `tfsdk:"billing"`
+	Coupon            types.String `tfsdk:"coupon"`
+	BillingCoupon     types.String `tfsdk:"billing_coupon"`
 	IPv4              types.String `tfsdk:"ipv4"`
 	VPC               types.Int64  `tfsdk:"vpc"`
 	VPCIP             types.String `tfsdk:"vpc_ip"`
@@ -52,7 +54,7 @@ func (r *InstanceResource) Metadata(ctx context.Context, req resource.MetadataRe
 
 func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, image, or billing mode replaces the machine; changing the hostname updates it in place.",
+		Description: "Creates and manages an FFXF Cloud virtual machine. Choose a plan, region, and image that are available together in your account. When the machine quota is reached, the API error includes details.increase_url for the console quota request flow. Changing the plan, region, or image replaces the machine; changing the hostname and billing period updates it in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Computed:      true,
@@ -79,9 +81,18 @@ func (r *InstanceResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"billing": schema.StringAttribute{
+				Optional:    true,
+				Computed:    true,
+				Description: "Billing mode: hourly (default), monthly, or yearly. Monthly and yearly billing can be selected after creation; an unpaid invoice leaves the current period active until payment.",
+			},
+			"coupon": schema.StringAttribute{
 				Optional:      true,
-				Description:   "Billing mode: hourly or monthly. Defaults to hourly. Changing this value replaces the machine.",
+				Description:   "Promo code for the initial monthly or yearly period.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
+			"billing_coupon": schema.StringAttribute{
+				Optional:    true,
+				Description: "Promo code for a billing change. A changed value must be applied together with a billing change.",
 			},
 			"ipv4": schema.StringAttribute{
 				Computed:      true,
@@ -128,6 +139,10 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if !plan.BillingCoupon.IsNull() && !plan.BillingCoupon.IsUnknown() {
+		resp.Diagnostics.AddError("VM billing coupon requires an existing billing change", "Use coupon for the initial order or apply billing_coupon together with a billing change after the VM has been created.")
+		return
+	}
 	if !plan.VPCIP.IsNull() && (plan.VPC.IsNull() || plan.VPC.ValueInt64() <= 0) {
 		resp.Diagnostics.AddError("Invalid private network", "vpc_ip requires a positive vpc ID.")
 		return
@@ -156,6 +171,9 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		Billing:  billingMode,
 		SSHKeys:  plan.VMAreaSSHKeys,
 	}
+	if !plan.Coupon.IsNull() && !plan.Coupon.IsUnknown() {
+		input.Coupon = plan.Coupon.ValueString()
+	}
 	if !plan.VPC.IsNull() {
 		vpc := plan.VPC.ValueInt64()
 		input.VPC = &vpc
@@ -176,6 +194,7 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	plan.ID = types.Int64Value(int64(res.Data.VM.ID))
+	plan.Billing = types.StringValue(billingMode)
 	plan.IPv4 = nullableString(res.Data.VM.IPv4)
 	setInstanceDiskComputed(&plan, res.Data.VM.Specs)
 	if res.Data.Invoice != nil {
@@ -225,6 +244,31 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	billingChanged := !plan.Billing.IsNull() && !plan.Billing.IsUnknown() &&
+		(state.Billing.IsNull() || state.Billing.IsUnknown() || !plan.Billing.Equal(state.Billing))
+	billingCouponChanged := !plan.BillingCoupon.IsUnknown() && !plan.BillingCoupon.Equal(state.BillingCoupon)
+	if billingCouponChanged && !billingChanged {
+		resp.Diagnostics.AddError("VM billing coupon requires a billing change", "A promo code can only be applied when changing the billing period. Change billing in the same apply or restore the existing billing_coupon configuration.")
+		return
+	}
+	if billingChanged {
+		var coupon *string
+		if billingCouponChanged && !plan.BillingCoupon.IsNull() {
+			value := plan.BillingCoupon.ValueString()
+			coupon = &value
+		}
+		result, err := r.client.ChangeVMBilling(ctx, state.ID.ValueInt64(), plan.Billing.ValueString(), coupon, uuid.NewString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error changing FFXF VM billing", err.Error())
+			return
+		}
+		state.Billing = plan.Billing
+		state.BillingCoupon = plan.BillingCoupon
+		if !result.Data.Paid && result.Data.Invoice != nil {
+			resp.Diagnostics.AddWarning("FFXF VM billing change awaiting payment", fmt.Sprintf("Pay invoice %d at %s before the new billing period starts.", result.Data.Invoice.ID, result.Data.Invoice.URL))
+		}
 	}
 
 	if !plan.ExtraDiskGB.IsNull() && !plan.ExtraDiskGB.IsUnknown() {
@@ -285,7 +329,9 @@ func setInstanceModelFromVM(state *InstanceResourceModel, vm client.VM) {
 	} else {
 		state.IPv4 = types.StringValue(*vm.IPv4)
 	}
-	if !state.Billing.IsNull() && vm.Billing.Mode != "" {
+	if vm.Billing.PendingInvoice != nil && vm.Billing.PendingInvoice.Mode != "" {
+		state.Billing = types.StringValue(vm.Billing.PendingInvoice.Mode)
+	} else if vm.Billing.Mode != "" {
 		state.Billing = types.StringValue(vm.Billing.Mode)
 	}
 	setInstanceDiskComputed(state, vm.Specs)

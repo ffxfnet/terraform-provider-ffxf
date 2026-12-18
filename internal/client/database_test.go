@@ -166,3 +166,45 @@ func TestDatabaseClientAuxiliaryEndpoints(t *testing.T) {
 		t.Fatalf("DatabaseCall() error = %v", err)
 	}
 }
+
+func TestDatabaseBillingAndHighAvailabilityEndpoints(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /databases/12/billing":
+			if r.Header.Get("Idempotency-Key") != "billing-key" {
+				t.Error("billing request missing idempotency key")
+			}
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode billing request: %v", err)
+			}
+			if body["billing"] != "yearly" || body["coupon"] != "PROMO" {
+				t.Errorf("billing request = %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"data":{"billing":"yearly","paid":false,"invoice":{"id":9,"url":"https://panel/invoice/9"}}}`))
+		case "PUT /databases/12/high-availability":
+			var body map[string]bool
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode high availability request: %v", err)
+			}
+			if !body["enabled"] {
+				t.Errorf("high availability request = %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"data":{"id":12,"high_availability":{"enabled":true,"status":"preparing"}}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	apiClient := NewClient(server.URL, "token")
+	coupon := "PROMO"
+	billing, err := apiClient.ChangeDatabaseBilling(context.Background(), 12, "yearly", &coupon, "billing-key")
+	if err != nil || billing.Data.Paid || billing.Data.Invoice == nil || billing.Data.Invoice.ID != 9 {
+		t.Fatalf("ChangeDatabaseBilling() = %#v, %v", billing, err)
+	}
+	database, err := apiClient.SetDatabaseHighAvailability(context.Background(), 12, true)
+	if err != nil || database.Data.HighAvailability == nil || !database.Data.HighAvailability.Enabled {
+		t.Fatalf("SetDatabaseHighAvailability() = %#v, %v", database, err)
+	}
+}

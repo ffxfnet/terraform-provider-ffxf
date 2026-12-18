@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -38,17 +37,20 @@ func TestDatabaseResourceCreatePollsAndMapsState(t *testing.T) {
 			if body["name"] != "orders" || body["vpc"] != float64(8) {
 				t.Errorf("create body = %#v", body)
 			}
+			if body["high_availability"] != true {
+				t.Errorf("create body high_availability = %#v, want true", body["high_availability"])
+			}
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"data":{"id":12,"name":"orders","status":"pending","engine":"postgresql","version":"18","vpc":8,"size_gb":2}}`))
 		case "GET /databases/12":
-			_, _ = w.Write([]byte(`{"data":{"id":12,"name":"orders","status":"active","engine":"postgresql","version":"18","engine_version":"18.1","region":"montreal","vpc":8,"size_gb":2,"maintenance":{"day":0,"hour":3},"billing":{"mode":"hourly"},"connection":{"host":"db.example","port":5432},"public_access":{"enabled":false,"sources":[]},"disk":{"cap_gb":10},"users":[],"databases":[],"created_at":"2026-01-01T00:00:00Z"}}`))
+			_, _ = w.Write([]byte(`{"data":{"id":12,"name":"orders","status":"active","engine":"postgresql","version":"18","engine_version":"18.1","region":"montreal","vpc":8,"size_gb":2,"maintenance":{"day":0,"hour":3},"billing":{"mode":"hourly"},"high_availability":{"enabled":true,"status":"preparing"},"connection":{"host":"db.example","port":5432},"public_access":{"enabled":false,"sources":[]},"disk":{"cap_gb":10},"users":[],"databases":[],"created_at":"2026-01-01T00:00:00Z"}}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	defer server.Close()
 	resourceImpl := &databaseResource{client: testAPIClient(server)}
-	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringNull(), Version: types.StringNull(), SizeGB: types.Int64Null(), Billing: types.StringNull(), MaintenanceDay: types.Int64Null(), MaintenanceHour: types.Int64Null(), DiskCapGB: types.Int64Null(), EvictionPolicy: types.StringNull()})
+	plan := newDatabasePlan(t, databaseResourceModel{Name: types.StringValue("orders"), VPC: types.Int64Value(8), Engine: types.StringNull(), Version: types.StringNull(), SizeGB: types.Int64Null(), Billing: types.StringNull(), HighAvailability: types.BoolValue(true), MaintenanceDay: types.Int64Null(), MaintenanceHour: types.Int64Null(), DiskCapGB: types.Int64Null(), EvictionPolicy: types.StringNull()})
 	response := resource.CreateResponse{State: newDatabaseState(t, databaseResourceModel{})}
 	resourceImpl.Create(context.Background(), resource.CreateRequest{Plan: plan}, &response)
 	if response.Diagnostics.HasError() {
@@ -59,7 +61,7 @@ func TestDatabaseResourceCreatePollsAndMapsState(t *testing.T) {
 	if response.Diagnostics.HasError() {
 		t.Fatalf("read created state: %v", response.Diagnostics)
 	}
-	if got.ID.ValueInt64() != 12 || got.Status.ValueString() != "active" || got.MaintenanceDay.ValueInt64() != 0 || got.Billing.ValueString() != "hourly" {
+	if got.ID.ValueInt64() != 12 || got.Status.ValueString() != "active" || got.MaintenanceDay.ValueInt64() != 0 || got.Billing.ValueString() != "hourly" || !got.HighAvailability.ValueBool() {
 		t.Fatalf("created model = %#v", got)
 	}
 }
@@ -753,43 +755,79 @@ func TestDatabaseCreateAndRefreshPendingInvoice(t *testing.T) {
 	}
 }
 
-func TestDatabaseRejectsBillingAndCouponChangesWithoutMutation(t *testing.T) {
-	for _, field := range []string{"billing", "coupon"} {
-		t.Run(field, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusInternalServerError)
-			}))
-			defer server.Close()
-			ctx := context.Background()
-			r := &databaseResource{client: testAPIClient(server)}
-			var schemaResponse resource.SchemaResponse
-			r.Schema(ctx, resource.SchemaRequest{}, &schemaResponse)
-			for _, name := range []string{"billing", "coupon"} {
-				attribute := schemaResponse.Schema.Attributes[name].(schema.StringAttribute)
-				if len(attribute.PlanModifiers) != 0 {
-					t.Fatalf("%s must not cause replacement", name)
-				}
+func TestDatabaseCouponRequiresBillingChange(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	r := &databaseResource{client: testAPIClient(server)}
+	stateModel := databaseResourceModel{
+		ID: types.Int64Value(33), Name: types.StringValue("orders"), VPC: types.Int64Value(8),
+		Billing: types.StringValue("hourly"), Coupon: types.StringNull(),
+	}
+	planModel := stateModel
+	planModel.Coupon = types.StringValue("PROMO")
+	state, plan := newDatabaseState(t, stateModel), newDatabasePlan(t, planModel)
+	resp := resource.UpdateResponse{State: state}
+	r.Update(context.Background(), resource.UpdateRequest{State: state, Plan: plan}, &resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("changing a coupon without changing billing should produce an error")
+	}
+}
+
+func TestDatabaseBillingAndHighAvailabilityUpdate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /databases/33/billing":
+			if r.Header.Get("Idempotency-Key") == "" {
+				t.Error("billing request missing idempotency key")
 			}
-			stateModel := databaseResourceModel{ID: types.Int64Value(33), Name: types.StringValue("orders"), VPC: types.Int64Value(8), Billing: types.StringValue("hourly"), Coupon: types.StringNull()}
-			planModel := stateModel
-			planModel.Name = types.StringValue("renamed")
-			if field == "billing" {
-				planModel.Billing = types.StringValue("monthly")
-			} else {
-				planModel.Coupon = types.StringValue("PROMO")
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode billing request: %v", err)
 			}
-			state, plan := newDatabaseState(t, stateModel), newDatabasePlan(t, planModel)
-			resp := resource.UpdateResponse{State: state}
-			r.Update(ctx, resource.UpdateRequest{State: state, Plan: plan}, &resp)
-			if !resp.Diagnostics.HasError() {
-				t.Fatal("expected unsupported change diagnostic")
+			if body["billing"] != "yearly" || body["coupon"] != "PROMO" {
+				t.Errorf("billing request = %#v", body)
 			}
-			var got databaseResourceModel
-			if diags := resp.State.Get(ctx, &got); diags.HasError() || got.ID.ValueInt64() != 33 || got.Name.ValueString() != "orders" {
-				t.Fatalf("state=%#v diagnostics=%v", got, diags)
+			_, _ = w.Write([]byte(`{"data":{"billing":"yearly","paid":false,"invoice":{"id":12,"url":"https://panel/invoice/12"}}}`))
+		case "PUT /databases/33/high-availability":
+			var body map[string]bool
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode high availability request: %v", err)
 			}
-		})
+			if !body["enabled"] {
+				t.Errorf("high availability request = %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"data":{"id":33,"high_availability":{"enabled":true,"status":"preparing"}}}`))
+		case "GET /databases/33":
+			_, _ = w.Write([]byte(`{"data":{"id":33,"name":"orders","status":"active","engine":"postgresql","version":"18","vpc":8,"size_gb":4,"billing":{"mode":"hourly","pending_invoice":{"id":12,"mode":"yearly","url":"https://panel/invoice/12"}},"high_availability":{"enabled":true,"status":"preparing"},"created_at":"2026-01-01T00:00:00Z"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	r := &databaseResource{client: testAPIClient(server)}
+	stateModel := databaseResourceModel{
+		ID: types.Int64Value(33), Name: types.StringValue("orders"), VPC: types.Int64Value(8),
+		SizeGB: types.Int64Value(4), Billing: types.StringValue("hourly"),
+		Coupon: types.StringNull(), HighAvailability: types.BoolValue(false),
+	}
+	planModel := stateModel
+	planModel.Billing = types.StringValue("yearly")
+	planModel.Coupon = types.StringValue("PROMO")
+	planModel.HighAvailability = types.BoolValue(true)
+	state, plan := newDatabaseState(t, stateModel), newDatabasePlan(t, planModel)
+	resp := resource.UpdateResponse{State: state}
+	r.Update(context.Background(), resource.UpdateRequest{State: state, Plan: plan}, &resp)
+	if resp.Diagnostics.HasError() || len(resp.Diagnostics) != 1 {
+		t.Fatalf("Update() diagnostics = %v, want one invoice warning", resp.Diagnostics)
+	}
+	var got databaseResourceModel
+	resp.Diagnostics.Append(resp.State.Get(context.Background(), &got)...)
+	if resp.Diagnostics.HasError() || got.Billing.ValueString() != "yearly" || !got.HighAvailability.ValueBool() {
+		t.Fatalf("updated database = %#v, diagnostics = %v", got, resp.Diagnostics)
 	}
 }
 

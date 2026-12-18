@@ -84,6 +84,35 @@ func TestCreateVMRejectsUnexpectedStatus(t *testing.T) {
 	}
 }
 
+func TestChangeVMBillingUsesIdempotentBillingEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/vms/42/billing" {
+			t.Errorf("request = %s %s, want POST /vms/42/billing", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Idempotency-Key") != "billing-key" {
+			t.Errorf("Idempotency-Key = %q", r.Header.Get("Idempotency-Key"))
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode billing request: %v", err)
+		}
+		if body["billing"] != "yearly" || body["coupon"] != "PROMO" {
+			t.Errorf("billing request = %#v", body)
+		}
+		_, _ = w.Write([]byte(`{"data":{"billing":"yearly","paid":false,"invoice":{"id":9,"url":"https://panel/invoice/9"}}}`))
+	}))
+	defer server.Close()
+
+	coupon := "PROMO"
+	response, err := NewClient(server.URL, "token").ChangeVMBilling(context.Background(), 42, "yearly", &coupon, "billing-key")
+	if err != nil {
+		t.Fatalf("ChangeVMBilling() error = %v", err)
+	}
+	if response.Data.Billing != "yearly" || response.Data.Paid || response.Data.Invoice == nil || response.Data.Invoice.ID != 9 {
+		t.Fatalf("ChangeVMBilling() response = %#v", response.Data)
+	}
+}
+
 func TestGetVMSendsAuthenticatedRequestAndDecodesVM(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/vms/42" {
